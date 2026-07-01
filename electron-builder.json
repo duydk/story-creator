@@ -1,0 +1,20 @@
+{
+  "appId": "com.stash.storycreator",
+  "productName": "Story Creator",
+  "directories": {
+    "output": "dist"
+  },
+  "files": ["out/**/*"],
+  "mac": {
+    "category": "public.app-category.productivity",
+    "target": ["dmg", "mas"],
+    "hardenedRuntime": false
+  },
+  "mas": {
+    "entitlements": "build/entitlements.mas.plist",
+    "entitlementsInherit": "build/entitlements.mas.inherit.plist"
+  },
+  "win": {
+    "target": ["nsis", "appx"]
+  }
+}

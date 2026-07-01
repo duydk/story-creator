@@ -1,0 +1,338 @@
+.screenplay-editor {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--screenplay-desk);
+}
+
+.screenplay-toolbar {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elevated);
+  flex-wrap: wrap;
+}
+
+.screenplay-toolbar .toolbar-hint {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.screenplay-large-script-hint {
+  padding: 6px 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+  background: var(--bg-elevated);
+  border-bottom: 1px solid var(--border);
+}
+
+.screenplay-pages {
+  flex: 1;
+  overflow: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+/* US Letter page — 8.5" × 11" at 96dpi */
+.screenplay-page {
+  position: relative;
+  width: 816px;
+  height: 1056px;
+  overflow: hidden;
+  background: #fff;
+  color: #000;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.18);
+  border-radius: 2px;
+  font-family: 'Courier Prime', 'Courier New', Courier, monospace;
+  font-size: 12pt;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
+[data-theme='dark'] .screenplay-page {
+  box-shadow: 0 4px 24px rgba(0, 0, 0, 0.45);
+}
+
+.screenplay-page-body {
+  padding: 96px 96px 96px 144px;
+  height: 864px;
+  max-height: 864px;
+  overflow: hidden;
+  position: relative;
+  box-sizing: border-box;
+}
+
+.screenplay-page-number {
+  position: absolute;
+  right: 96px;
+  top: 48px;
+  font-size: 12pt;
+  color: #000;
+}
+
+.screenplay-line {
+  display: block;
+  width: 100%;
+  border: none;
+  outline: none;
+  resize: none;
+  overflow: hidden;
+  background: transparent;
+  color: #000;
+  font: inherit;
+  line-height: 1.5;
+  margin: 0;
+  padding: 0;
+  min-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.screenplay-line::placeholder {
+  color: rgba(0, 0, 0, 0.28);
+}
+
+.screenplay-line:focus {
+  background: rgba(74, 108, 247, 0.06);
+  border-radius: 2px;
+}
+
+.screenplay-scene-heading-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  margin-top: 1.5em;
+  margin-bottom: 0.5em;
+}
+
+.screenplay-page-body .screenplay-scene-heading-row:first-child {
+  margin-top: 0;
+}
+
+.scene-num {
+  position: absolute;
+  top: 0;
+  font-size: 12pt;
+  color: #000;
+  font-weight: 400;
+  user-select: none;
+  pointer-events: none;
+}
+
+.scene-num-left {
+  left: -48px;
+}
+
+.scene-num-right {
+  right: -48px;
+}
+
+.screenplay-scene-heading-row .screenplay-line {
+  flex: 1;
+  margin: 0;
+}
+
+.screenplay-fade_in {
+  text-transform: uppercase;
+  text-align: right;
+  margin-bottom: 1em;
+}
+
+.screenplay-scene_heading {
+  text-transform: uppercase;
+  font-weight: 700;
+}
+
+.screenplay-subheader {
+  text-transform: uppercase;
+  font-weight: 700;
+  margin-top: 0.75em;
+  margin-bottom: 0.35em;
+}
+
+.screenplay-action {
+  margin-bottom: 0.85em;
+  white-space: pre-wrap;
+}
+
+/* US Letter content area: 576px wide (816px page − 144px left − 96px right padding).
+   Dialogue and parenthetical share the same block width; character ~3.7" from page left. */
+.screenplay-character {
+  text-transform: uppercase;
+  text-align: left;
+  width: 28%;
+  margin: 1em 0 0 211px;
+  padding: 0;
+}
+
+.screenplay-parenthetical {
+  width: 336px;
+  max-width: 58%;
+  margin: 0.15em 0 0 96px;
+  padding: 0;
+  white-space: pre-wrap;
+  color: rgba(0, 0, 0, 0.48);
+  font-style: italic;
+}
+
+.screenplay-parenthetical::placeholder {
+  color: rgba(0, 0, 0, 0.28);
+}
+
+.screenplay-dialogue {
+  width: 336px;
+  max-width: 58%;
+  margin: 0 0 0.85em 96px;
+  padding: 0;
+  white-space: pre-wrap;
+}
+
+.screenplay-transition {
+  text-transform: uppercase;
+  text-align: right;
+  margin: 1em 0;
+}
+
+.screenplay-intercut {
+  text-transform: uppercase;
+  font-weight: 700;
+  margin: 1em 0 0.5em;
+}
+
+.screenplay-shot {
+  text-transform: uppercase;
+  margin: 0.5em 0;
+}
+
+.screenplay-guide {
+  margin-left: 8px;
+}
+
+.screenplay-guide-panel {
+  position: absolute;
+  right: 12px;
+  top: 100%;
+  z-index: 50;
+  width: min(360px, calc(100vw - 48px));
+  max-height: 70vh;
+  overflow: auto;
+  margin-top: 4px;
+  padding: 16px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+}
+
+.screenplay-guide-panel h3 {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+
+.screenplay-guide-intro {
+  margin: 0 0 12px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.screenplay-guide-panel ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.screenplay-guide-panel li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+
+.screenplay-guide-panel li:last-child {
+  border-bottom: none;
+}
+
+.screenplay-guide-panel li p {
+  margin: 4px 0;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+
+.screenplay-guide-panel code {
+  display: block;
+  margin-top: 6px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--bg-hover);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 11px;
+  color: var(--text);
+}
+
+@media (max-width: 900px) {
+  .screenplay-page {
+    width: 100%;
+    height: auto;
+    min-height: 1056px;
+  }
+
+  .screenplay-page-body {
+    height: auto;
+    max-height: none;
+    padding: 48px 32px 64px 48px;
+  }
+}
+
+.screenplay-editor--fast-pagination .screenplay-page {
+  height: auto;
+  min-height: 1056px;
+  overflow: visible;
+}
+
+.screenplay-editor--fast-pagination .screenplay-page-body {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+
+.screenplay-editor--pages-only .screenplay-pages {
+  flex: 1;
+  min-height: 0;
+}
+
+/* Hidden layer mirrors line layout for height-based pagination */
+.screenplay-measure-layer {
+  position: absolute;
+  top: 0;
+  left: -10000px;
+  width: 816px;
+  visibility: hidden;
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.screenplay-measure-layer .screenplay-page-body {
+  height: auto;
+  max-height: none;
+  overflow: visible;
+}
+
+.screenplay-measure-text {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  line-height: 1.5;
+  min-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

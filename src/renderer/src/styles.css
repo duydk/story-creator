@@ -1,0 +1,122 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: 'SF Pro Text', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'SF Mono', ui-monospace, monospace;
+
+  --color-bg: var(--bg);
+  --color-elevated: var(--bg-elevated);
+  --color-hover: var(--bg-hover);
+  --color-border: var(--border);
+  --color-text: var(--text);
+  --color-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-on-accent: var(--on-accent);
+  --color-warning: var(--warning);
+  --color-warning-border: var(--warning-border);
+  --color-success: var(--success);
+  --color-success-soft: var(--success-soft);
+  --color-chip-bond: var(--chip-bond-bg);
+  --radius-app: var(--radius);
+}
+
+@layer base {
+  :root,
+  [data-theme='light'] {
+    color-scheme: light;
+    --bg: #f8f9fc;
+    --bg-elevated: #ffffff;
+    --bg-hover: #eef1f7;
+    --border: #dde2ec;
+    --text: #1a1f2e;
+    --text-muted: #5c6578;
+    --accent: #4a6cf7;
+    --accent-soft: rgba(74, 108, 247, 0.12);
+    --on-accent: #ffffff;
+    --warning: #d97706;
+    --warning-border: rgba(217, 119, 6, 0.35);
+    --success: #16a34a;
+    --success-soft: rgba(22, 163, 74, 0.12);
+    --chip-bond-bg: rgba(74, 108, 247, 0.1);
+    --radius: 10px;
+    --screenplay-desk: #525659;
+    --modal-overlay: rgba(15, 17, 23, 0.45);
+    --modal-shadow: 0 24px 48px rgba(15, 17, 23, 0.12);
+  }
+
+  [data-theme='dark'] {
+    color-scheme: dark;
+    --bg: #0f1117;
+    --bg-elevated: #161b26;
+    --bg-hover: #1c2333;
+    --border: #2a3348;
+    --text: #e8ecf4;
+    --text-muted: #8b95a8;
+    --accent: #6c8cff;
+    --accent-soft: rgba(108, 140, 255, 0.15);
+    --on-accent: #0f1117;
+    --warning: #e8a838;
+    --warning-border: rgba(232, 168, 56, 0.4);
+    --success: #4ade80;
+    --success-soft: rgba(74, 222, 128, 0.15);
+    --chip-bond-bg: rgba(108, 140, 255, 0.12);
+    --modal-overlay: rgba(0, 0, 0, 0.6);
+    --modal-shadow: 0 24px 48px rgba(0, 0, 0, 0.4);
+  }
+
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    @apply m-0 h-full bg-bg font-sans text-text;
+  }
+
+  button {
+    @apply cursor-pointer font-[inherit];
+  }
+}
+
+@layer components {
+  .rich-editor:empty::before {
+    content: attr(data-placeholder);
+    @apply pointer-events-none text-muted;
+  }
+
+  .rich-editor p {
+    @apply mb-[0.85em] last:mb-0;
+  }
+
+  .rich-editor h2 {
+    @apply mt-[1.2em] mb-2 text-[1.35em] leading-snug font-bold;
+  }
+
+  .rich-editor h3 {
+    @apply mt-4 mb-1.5 text-[1.15em] leading-snug font-semibold;
+  }
+
+  .rich-editor ul {
+    @apply my-2 mb-[0.85em] pl-[1.4em];
+  }
+
+  .rich-editor li {
+    @apply mb-1;
+  }
+
+  .rich-editor strong {
+    @apply font-bold;
+  }
+
+  .rich-editor em {
+    @apply italic;
+  }
+
+  .rich-editor u {
+    @apply underline;
+  }
+}
