@@ -4,7 +4,8 @@ import { app } from 'electron'
 import {
   createProject,
   openDatabase,
-  seedTutorial
+  seedAliceBobSample,
+  seedGodfatherSample
 } from './db/project-db'
 import type { SampleProjectId } from '../shared/types'
 
@@ -27,14 +28,14 @@ export function ensureSampleProject(id: SampleProjectId): string {
 
   if (id === 'godfather') {
     createProject(db, 'The Godfather', 'script')
-    seedTutorial(db, 'script')
+    seedGodfatherSample(db)
     writeFileSync(
       join(dir, 'meta.json'),
       JSON.stringify({ title: 'The Godfather', format: 'script', schemaVersion: 1 }, null, 2)
     )
   } else {
     createProject(db, 'Alice & Bob', 'book')
-    seedTutorial(db, 'book')
+    seedAliceBobSample(db)
     writeFileSync(
       join(dir, 'meta.json'),
       JSON.stringify({ title: 'Alice & Bob', format: 'book', schemaVersion: 1 }, null, 2)

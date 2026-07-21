@@ -1,4 +1,5 @@
 import {
+  LINES_PER_PAGE,
   SCREENPLAY_PAGE_CONTENT_HEIGHT_PX,
   type ScreenplayLine
 } from './types'
@@ -22,14 +23,16 @@ function flushPage(pages: ScreenplayPage[], bucket: ScreenplayLine[]): Screenpla
   return []
 }
 
-/** Split by element count (~54 lines/page). Used as a fallback before layout measurement. */
-export function paginateScreenplay(lines: ScreenplayLine[]): ScreenplayPage[] {
+/** Split by element count (~54 lines/page on Letter). Used as a fallback before layout measurement. */
+export function paginateScreenplay(
+  lines: ScreenplayLine[],
+  linesPerPage = LINES_PER_PAGE
+): ScreenplayPage[] {
   if (lines.length === 0) {
     return [{ pageNumber: 1, lines: [] }]
   }
 
   const pages: ScreenplayPage[] = []
-  const linesPerPage = 54
   for (let i = 0; i < lines.length; i += linesPerPage) {
     pages.push({
       pageNumber: pages.length + 1,
@@ -39,32 +42,57 @@ export function paginateScreenplay(lines: ScreenplayLine[]): ScreenplayPage[] {
   return pages
 }
 
+/** Small buffer so textarea rendering does not clip the last line at page bottom. */
+export const SCREENPLAY_PAGINATION_HEIGHT_BUFFER_PX = 12
+
+function blockHeightAtPageStart(line: ScreenplayLine, blockHeight: number): number {
+  // Measure layer includes top margins that are removed when a line is first on a page.
+  if (line.element === 'scene_heading') {
+    return Math.max(1, blockHeight - 24)
+  }
+  if (line.element === 'subheader') {
+    return Math.max(1, blockHeight - 18)
+  }
+  return blockHeight
+}
+
 /** Split lines across pages based on rendered height (Word-style auto page breaks). */
 export function paginateScreenplayByHeight(
   lines: ScreenplayLine[],
-  heights: number[],
+  stackHeights: number[],
+  blockHeights: number[],
   maxHeight = SCREENPLAY_PAGE_CONTENT_HEIGHT_PX
 ): ScreenplayPage[] {
   if (lines.length === 0) {
     return [{ pageNumber: 1, lines: [] }]
   }
 
+  const pageLimit = Math.max(1, maxHeight - SCREENPLAY_PAGINATION_HEIGHT_BUFFER_PX)
   const pages: ScreenplayPage[] = []
   let bucket: ScreenplayLine[] = []
   let used = 0
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    const height = Math.max(heights[i] ?? 0, 1)
+    const heightForLine = (firstOnPage: boolean) =>
+      Math.max(
+        firstOnPage
+          ? blockHeightAtPageStart(line, blockHeights[i] ?? 1)
+          : (stackHeights[i] ?? 1),
+        1
+      )
 
     if (shouldStartNewPageBeforeLine(line, bucket)) {
       bucket = flushPage(pages, bucket)
       used = 0
     }
 
-    if (used + height > maxHeight && bucket.length > 0) {
+    let height = heightForLine(bucket.length === 0)
+
+    if (used + height > pageLimit && bucket.length > 0) {
       bucket = flushPage(pages, bucket)
       used = 0
+      height = heightForLine(true)
     }
 
     bucket.push(line)

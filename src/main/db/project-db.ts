@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { mkdirSync } from 'fs'
+import { existsSync, mkdirSync, unlinkSync } from 'fs'
 import { dirname, join } from 'path'
 import { MIGRATION_001, SCHEMA_VERSION } from './migrations'
 import type {
@@ -14,9 +14,11 @@ import type {
   StoryEvent,
   StoryTimelineSettings
 } from '../../shared/types'
+import { normalizeBondRelationRoles } from '../../shared/bonds/relation-roles'
 import { mergeScreenplayContents, screenplayScenes } from '../../shared/screenplay/scenes'
+import { normalizeCharacter } from '../../shared/screenplay/character-name'
 import { defaultSampleScreenplay } from '../../shared/screenplay/sample-screenplay'
-import { isScreenplayContent, parseScreenplayContent } from '../../shared/screenplay/serialize'
+import { tutorialScreenplayScene5 } from '../../shared/screenplay/serialize'
 import { v4 as uuid } from 'uuid'
 
 export function openDatabase(projectDir: string): Database.Database {
@@ -25,7 +27,22 @@ export function openDatabase(projectDir: string): Database.Database {
   const db = new Database(dbPath)
   db.pragma('journal_mode = WAL')
   db.exec(MIGRATION_001)
+  migrateBondRelationRolesColumn(db)
   return db
+}
+
+function migrateBondRelationRolesColumn(db: Database.Database): void {
+  const columns = db.prepare(`PRAGMA table_info(bond_arcs)`).all() as { name: string }[]
+  if (columns.some((column) => column.name === 'relation_roles_json')) return
+  db.exec(`ALTER TABLE bond_arcs ADD COLUMN relation_roles_json TEXT`)
+}
+
+/** Remove an existing project database so a new project starts from a clean slate. */
+export function removeProjectDatabase(projectDir: string): void {
+  const dbPath = join(projectDir, 'project.sqlite')
+  for (const path of [dbPath, `${dbPath}-wal`, `${dbPath}-shm`]) {
+    if (existsSync(path)) unlinkSync(path)
+  }
 }
 
 export function createProject(
@@ -81,7 +98,7 @@ function getProjectRow(db: Database.Database) {
 
 export function loadSnapshot(db: Database.Database): ProjectSnapshot {
   consolidateScriptBlocks(db)
-  upgradeGodfatherSampleIfNeeded(db)
+  repairCharacterProfiles(db)
   const row = getProjectRow(db)
   if (!row) throw new Error('Project not initialized')
 
@@ -128,6 +145,7 @@ export function loadSnapshot(db: Database.Database): ProjectSnapshot {
     initial_attributes_json: string
     transitions_json: string
     note_template: string | null
+    relation_roles_json: string | null
   }[]
 
   const blocks = db.prepare('SELECT * FROM narrative_blocks ORDER BY sort_order').all() as {
@@ -148,16 +166,22 @@ export function loadSnapshot(db: Database.Database): ProjectSnapshot {
 
   return {
     meta,
-    characters: characters.map(
-      (c): Character => ({
+    characters: characters.map((c) => {
+      const backgroundJson = JSON.parse(c.background_json) as Character['background'] & {
+        gender?: Character['gender'] | null
+      }
+      const { realName: persistedRealName, gender: persistedGender, ...background } = backgroundJson
+      return normalizeCharacter({
         id: c.id,
         type: 'character',
         name: c.name,
+        realName: persistedRealName ?? { first: '', last: '' },
+        gender: persistedGender ?? undefined,
         description: c.description ?? undefined,
         lifecycle: JSON.parse(c.lifecycle_json),
-        background: JSON.parse(c.background_json)
+        background
       })
-    ),
+    }),
     places: places.map(
       (p): Place => ({
         id: p.id,
@@ -185,6 +209,9 @@ export function loadSnapshot(db: Database.Database): ProjectSnapshot {
         id: b.id,
         fromId: b.from_id,
         toId: b.to_id,
+        relationRoles: normalizeBondRelationRoles(
+          b.relation_roles_json ? JSON.parse(b.relation_roles_json) : []
+        ),
         initialAttributes: JSON.parse(b.initial_attributes_json),
         transitions: JSON.parse(b.transitions_json),
         noteTemplate: b.note_template ?? undefined
@@ -209,6 +236,11 @@ export function loadSnapshot(db: Database.Database): ProjectSnapshot {
 }
 
 export function upsertCharacter(db: Database.Database, c: Character): void {
+  const character = normalizeCharacter(c)
+  const realName = {
+    first: character.realName.first.trim(),
+    last: character.realName.last.trim()
+  }
   db.prepare(
     `INSERT INTO characters (id, name, description, lifecycle_json, background_json)
      VALUES (@id, @name, @description, @lifecycle, @background)
@@ -216,12 +248,46 @@ export function upsertCharacter(db: Database.Database, c: Character): void {
        name = @name, description = @description,
        lifecycle_json = @lifecycle, background_json = @background`
   ).run({
-    id: c.id,
-    name: c.name,
-    description: c.description ?? null,
-    lifecycle: JSON.stringify(c.lifecycle),
-    background: JSON.stringify(c.background)
+    id: character.id,
+    name: character.name,
+    description: character.description ?? null,
+    lifecycle: JSON.stringify(character.lifecycle),
+    background: JSON.stringify({ ...character.background, realName, gender: character.gender ?? null })
   })
+  touchProject(db)
+}
+
+export function deleteCharacter(db: Database.Database, id: string): void {
+  db.prepare('DELETE FROM bond_arcs WHERE from_id = ? OR to_id = ?').run(id, id)
+  db.prepare('DELETE FROM characters WHERE id = ?').run(id)
+
+  const blocks = db
+    .prepare('SELECT id, entity_refs_json FROM narrative_blocks WHERE entity_refs_json IS NOT NULL')
+    .all() as { id: string; entity_refs_json: string }[]
+
+  for (const block of blocks) {
+    const refs = JSON.parse(block.entity_refs_json) as { characterIds?: string[] }
+    if (!refs.characterIds?.includes(id)) continue
+    refs.characterIds = refs.characterIds.filter((cid) => cid !== id)
+    db.prepare('UPDATE narrative_blocks SET entity_refs_json = ? WHERE id = ?').run(
+      JSON.stringify(refs),
+      block.id
+    )
+  }
+
+  const events = db
+    .prepare('SELECT id, participant_ids_json FROM events WHERE participant_ids_json IS NOT NULL')
+    .all() as { id: string; participant_ids_json: string }[]
+
+  for (const event of events) {
+    const participants = JSON.parse(event.participant_ids_json) as string[]
+    if (!participants.includes(id)) continue
+    db.prepare('UPDATE events SET participant_ids_json = ? WHERE id = ?').run(
+      JSON.stringify(participants.filter((pid) => pid !== id)),
+      event.id
+    )
+  }
+
   touchProject(db)
 }
 
@@ -310,125 +376,140 @@ export function consolidateScriptBlocks(db: Database.Database): void {
   }
 }
 
-/** Replace the legacy Alice/Bob mini-script with The Godfather sample. */
-export function upgradeGodfatherSampleIfNeeded(db: Database.Database): void {
-  const row = getProjectRow(db)
-  if (!row || row.format !== 'script') return
-
-  const scriptRow = db
-    .prepare(
-      `SELECT id, parent_id, sort_order, time_anchor_json, entity_refs_json, content
-       FROM narrative_blocks WHERE type = 'scene' ORDER BY sort_order LIMIT 1`
-    )
-    .get() as
-    | {
-        id: string
-        parent_id: string | null
-        sort_order: number
-        time_anchor_json: string | null
-        entity_refs_json: string | null
-        content: string
-      }
-    | undefined
-
-  if (!scriptRow) return
-
-  const lineCount = isScreenplayContent(scriptRow.content)
-    ? parseScreenplayContent(scriptRow.content).lines.length
-    : 0
-  if (lineCount > 200) return
-
-  db.prepare('DELETE FROM bond_arcs').run()
-  db.prepare('DELETE FROM dismissals').run()
-  db.prepare('DELETE FROM events').run()
-  db.prepare('DELETE FROM characters').run()
-
-  applyGodfatherBible(db)
-
-  upsertBlock(db, {
-    id: scriptRow.id,
-    type: 'scene',
-    parentId: scriptRow.parent_id ?? undefined,
-    title: 'Screenplay',
-    sortOrder: scriptRow.sort_order,
-    content: defaultSampleScreenplay(),
-    timeAnchor: scriptRow.time_anchor_json ? JSON.parse(scriptRow.time_anchor_json) : undefined,
-    entityRefs: {
-      characterIds: ['vito', 'michael', 'sonny', 'tom', 'kay', 'connie', 'clemenza'],
-      eventIds: ['connie-wedding']
-    }
-  })
-
-  const chapter = db
-    .prepare(`SELECT id FROM narrative_blocks WHERE type = 'chapter' ORDER BY sort_order LIMIT 1`)
-    .get() as { id: string } | undefined
-  if (chapter) {
-    upsertBlock(db, {
-      id: chapter.id,
-      type: 'chapter',
-      title: 'THE GODFATHER',
-      sortOrder: 0,
-      content: '',
-      timeAnchor: { storyTime: { kind: 'relative', day: 0 }, duration: { days: 365 } }
-    })
-  }
-}
-
-function applyGodfatherBible(db: Database.Database): void {
-  const characters: Character[] = [
+function godfatherCharacterTemplates(): Character[] {
+  return [
     {
       id: 'vito',
       type: 'character',
-      name: 'Vito Corleone',
+      name: '',
+      realName: { first: 'Vito', last: 'Corleone' },
       description: 'The Godfather',
       lifecycle: { ageAtStoryStart: { years: 60 }, storyEntrance: { kind: 'relative', day: 0 } },
-      background: { tags: [], motives: [{ id: 'm1', summary: 'Protect the family at all costs' }] }
+      background: {
+        tags: [],
+        aliases: ['DON CORLEONE', 'VITO'],
+        preferredAlias: 'DON CORLEONE',
+        motives: [{ id: 'm1', summary: 'Protect the family at all costs' }]
+      }
     },
     {
       id: 'michael',
       type: 'character',
-      name: 'Michael',
+      name: '',
+      realName: { first: 'Michael', last: 'Corleone' },
       lifecycle: { ageAtStoryStart: { years: 25 }, storyEntrance: { kind: 'relative', day: 0 } },
-      background: { tags: ['sheltered'], motives: [{ id: 'm2', summary: 'Stay out of the family business' }] }
+      background: {
+        tags: ['sheltered'],
+        motives: [{ id: 'm2', summary: 'Stay out of the family business' }]
+      }
     },
     {
       id: 'sonny',
       type: 'character',
-      name: 'Sonny',
+      name: '',
+      realName: { first: 'Sonny', last: 'Corleone' },
       lifecycle: { ageAtStoryStart: { years: 28 }, storyEntrance: { kind: 'relative', day: 0 } },
       background: { tags: [], motives: [] }
     },
     {
       id: 'tom',
       type: 'character',
-      name: 'Tom Hagen',
+      name: '',
+      realName: { first: 'Tom', last: 'Hagen' },
       lifecycle: { ageAtStoryStart: { years: 35 }, storyEntrance: { kind: 'relative', day: 0 } },
       background: { tags: [], motives: [] }
     },
     {
       id: 'kay',
       type: 'character',
-      name: 'Kay',
+      name: '',
+      realName: { first: 'Kay', last: 'Adams' },
       lifecycle: { ageAtStoryStart: { years: 24 }, storyEntrance: { kind: 'relative', day: 0 } },
       background: { tags: ['naive_to_hardship'], motives: [] }
     },
     {
       id: 'connie',
       type: 'character',
-      name: 'Connie',
+      name: '',
+      realName: { first: 'Connie', last: 'Corleone' },
       lifecycle: { ageAtStoryStart: { years: 22 }, storyEntrance: { kind: 'relative', day: 0 } },
       background: { tags: [], motives: [] }
     },
     {
       id: 'clemenza',
       type: 'character',
-      name: 'Clemenza',
+      name: '',
+      realName: { first: 'Peter', last: 'Clemenza' },
       lifecycle: { ageAtStoryStart: { years: 45 }, storyEntrance: { kind: 'relative', day: 0 } },
-      background: { tags: [], motives: [] }
+      background: { tags: [], aliases: ['CLEMENZA'], preferredAlias: 'CLEMENZA', motives: [] }
     }
   ]
+}
 
-  for (const character of characters) upsertCharacter(db, character)
+/** Restore default names for Godfather sample characters saved with empty identity fields. */
+function repairCharacterProfiles(db: Database.Database): void {
+  const templates = new Map(godfatherCharacterTemplates().map((character) => [character.id, character]))
+  const rows = db.prepare('SELECT * FROM characters').all() as {
+    id: string
+    name: string
+    description: string | null
+    lifecycle_json: string
+    background_json: string
+  }[]
+
+  for (const row of rows) {
+    const template = templates.get(row.id)
+    if (!template) continue
+
+    const lifecycle = JSON.parse(row.lifecycle_json)
+    const backgroundJson = JSON.parse(row.background_json) as Character['background'] & {
+      gender?: Character['gender'] | null
+    }
+    const { realName: persistedRealName, gender: _persistedGender, ...background } = backgroundJson
+    const current = normalizeCharacter({
+      id: row.id,
+      type: 'character',
+      name: row.name,
+      realName: persistedRealName ?? { first: '', last: '' },
+      gender: _persistedGender ?? undefined,
+      description: row.description ?? undefined,
+      lifecycle,
+      background: { ...background, tags: background.tags ?? [], motives: background.motives ?? [] }
+    })
+
+    if (current.realName.first.trim() || current.realName.last.trim()) continue
+
+    const repaired = normalizeCharacter({
+      ...template,
+      description: row.description ?? template.description,
+      lifecycle,
+      background: {
+        ...template.background,
+        ...background,
+        tags: background.tags?.length ? background.tags : (template.background.tags ?? []),
+        motives: background.motives?.length ? background.motives : (template.background.motives ?? []),
+        aliases: background.aliases?.length ? background.aliases : template.background.aliases,
+        preferredAlias:
+          background.preferredAlias !== undefined
+            ? background.preferredAlias
+            : template.background.preferredAlias
+      }
+    })
+
+    if (
+      row.name === repaired.name &&
+      persistedRealName?.first === repaired.realName.first &&
+      persistedRealName?.last === repaired.realName.last
+    ) {
+      continue
+    }
+
+    upsertCharacter(db, repaired)
+  }
+}
+
+function applyGodfatherBible(db: Database.Database): void {
+  for (const character of godfatherCharacterTemplates()) upsertCharacter(db, character)
 
   db.prepare(
     `INSERT INTO events (id, name, description, kind, start_time_json, end_time_json, place_ids_json, participant_ids_json, impacts_json)
@@ -444,21 +525,29 @@ function applyGodfatherBible(db: Database.Database): void {
 }
 
 export function upsertBond(db: Database.Database, arc: DirectionalBondArc): void {
+  const relationRoles = normalizeBondRelationRoles(arc.relationRoles)
   db.prepare(
-    `INSERT INTO bond_arcs (id, from_id, to_id, initial_attributes_json, transitions_json, note_template)
-     VALUES (@id, @fromId, @toId, @initialAttributes, @transitions, @noteTemplate)
+    `INSERT INTO bond_arcs (id, from_id, to_id, initial_attributes_json, transitions_json, note_template, relation_roles_json)
+     VALUES (@id, @fromId, @toId, @initialAttributes, @transitions, @noteTemplate, @relationRoles)
      ON CONFLICT(id) DO UPDATE SET
        from_id = @fromId, to_id = @toId,
        initial_attributes_json = @initialAttributes,
-       transitions_json = @transitions, note_template = @noteTemplate`
+       transitions_json = @transitions, note_template = @noteTemplate,
+       relation_roles_json = @relationRoles`
   ).run({
     id: arc.id,
     fromId: arc.fromId,
     toId: arc.toId,
     initialAttributes: JSON.stringify(arc.initialAttributes),
     transitions: JSON.stringify(arc.transitions),
-    noteTemplate: arc.noteTemplate ?? null
+    noteTemplate: arc.noteTemplate ?? null,
+    relationRoles: JSON.stringify(relationRoles)
   })
+  touchProject(db)
+}
+
+export function deleteBond(db: Database.Database, id: string): void {
+  db.prepare('DELETE FROM bond_arcs WHERE id = ?').run(id)
   touchProject(db)
 }
 
@@ -472,16 +561,71 @@ export function addDismissal(db: Database.Database, blockId: string, noteKey: st
 export function seedTutorial(db: Database.Database, format: ProjectFormat = 'book'): void {
   const existing = db.prepare('SELECT COUNT(*) as c FROM characters').get() as { c: number }
   if (existing.c > 0) return
-
-  if (format === 'script') {
-    seedGodfatherTutorial(db)
-    return
-  }
-
-  seedAliceBobTutorial(db)
+  seedDefaultProject(db, format)
 }
 
-function seedGodfatherTutorial(db: Database.Database): void {
+function seedDefaultProject(db: Database.Database, format: ProjectFormat): void {
+  const alice: Character = {
+    id: 'alice',
+    type: 'character',
+    name: '',
+    realName: { first: 'Alice', last: '' },
+    description: 'Protagonist',
+    lifecycle: { ageAtStoryStart: { years: 22 }, storyEntrance: { kind: 'relative', day: 0 } },
+    background: { tags: [], motives: [{ id: 'm1', summary: 'Find their place in the story' }] }
+  }
+  const bob: Character = {
+    id: 'bob',
+    type: 'character',
+    name: '',
+    realName: { first: 'Bob', last: '' },
+    lifecycle: { ageAtStoryStart: { years: 24 }, storyEntrance: { kind: 'relative', day: 0 } },
+    background: { tags: [], motives: [] }
+  }
+
+  upsertCharacter(db, alice)
+  upsertCharacter(db, bob)
+
+  db.prepare(
+    `INSERT INTO events (id, name, description, kind, start_time_json, end_time_json, place_ids_json, participant_ids_json, impacts_json)
+     VALUES (@id, @name, @description, @kind, @start, NULL, NULL, @participants, NULL)`
+  ).run({
+    id: 'coffee-shop',
+    name: 'Coffee shop meeting',
+    description: 'Alice and Bob meet for coffee',
+    kind: 'personal',
+    start: JSON.stringify({ kind: 'relative', day: 5 }),
+    participants: JSON.stringify(['alice', 'bob'])
+  })
+
+  const chapter: NarrativeBlock = {
+    id: 'ch-1',
+    type: 'chapter',
+    title: format === 'script' ? 'Screenplay' : 'Chapter 1',
+    sortOrder: 0,
+    content: '',
+    timeAnchor: { storyTime: { kind: 'relative', day: 0 }, duration: { days: 20 } }
+  }
+
+  const scene: NarrativeBlock = {
+    id: 'scene-1',
+    type: 'scene',
+    parentId: 'ch-1',
+    title: 'Scene 1 — Coffee shop',
+    sortOrder: 1,
+    content:
+      format === 'script'
+        ? tutorialScreenplayScene5()
+        : 'Alice and Bob share a quiet morning.',
+    timeAnchor: { storyTime: { kind: 'relative', day: 5 } },
+    entityRefs: { characterIds: ['alice', 'bob'], eventIds: ['coffee-shop'] }
+  }
+
+  upsertBlock(db, chapter)
+  upsertBlock(db, scene)
+}
+
+export function seedGodfatherSample(db: Database.Database): void {
   applyGodfatherBible(db)
 
   const ch1: NarrativeBlock = {
@@ -511,11 +655,12 @@ function seedGodfatherTutorial(db: Database.Database): void {
   upsertBlock(db, scriptMain)
 }
 
-function seedAliceBobTutorial(db: Database.Database): void {
+export function seedAliceBobSample(db: Database.Database): void {
   const alice: Character = {
     id: 'alice',
     type: 'character',
-    name: 'Alice',
+    name: '',
+    realName: { first: 'Alice', last: '' },
     description: 'Protagonist',
     lifecycle: { ageAtStoryStart: { years: 22 }, storyEntrance: { kind: 'relative', day: 0 } },
     background: {
@@ -526,14 +671,16 @@ function seedAliceBobTutorial(db: Database.Database): void {
   const bob: Character = {
     id: 'bob',
     type: 'character',
-    name: 'Bob',
+    name: '',
+    realName: { first: 'Bob', last: '' },
     lifecycle: { ageAtStoryStart: { years: 24 }, storyEntrance: { kind: 'relative', day: 0 } },
     background: { tags: [], motives: [] }
   }
   const carol: Character = {
     id: 'carol',
     type: 'character',
-    name: 'Carol',
+    name: '',
+    realName: { first: 'Carol', last: '' },
     lifecycle: { ageAtStoryStart: { years: 23 }, storyEntrance: { kind: 'relative', day: 0 } },
     background: { tags: [], motives: [] }
   }
@@ -550,7 +697,7 @@ function seedAliceBobTutorial(db: Database.Database): void {
     transitions: [
       {
         id: 't1',
-        effectiveAfterStoryTime: { kind: 'relative', day: 8 },
+        linkedBlockIds: ['scene-8'],
         remove: ['love'],
         add: ['love_turned_hate', 'still_cares'],
         triggerEventId: 'betrayal',
@@ -566,7 +713,7 @@ function seedAliceBobTutorial(db: Database.Database): void {
     transitions: [
       {
         id: 't2',
-        effectiveAfterStoryTime: { kind: 'relative', day: 8 },
+        linkedBlockIds: ['scene-8'],
         add: ['regret'],
         triggerEventId: 'betrayal'
       }

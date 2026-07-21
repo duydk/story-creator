@@ -33,11 +33,12 @@ interface HomeProps {
   edition: Edition
   limits: EditionLimits | null
   allowedFormats: ('book' | 'script' | 'game')[]
+  loading?: boolean
   newProjectOpen: boolean
   onNewProjectOpen: (open: boolean) => void
   onCreate: (title: string, format: ProjectFormat) => void
   onOpen: () => void
-  onOpenRecent: (path: string) => void
+  onOpenRecent: (entry: RecentProjectEntry) => void
   onOpenSample: (id: SampleProjectId) => void
   onUnlockFull: () => void
 }
@@ -46,6 +47,7 @@ export default function Home({
   edition,
   limits,
   allowedFormats,
+  loading = false,
   newProjectOpen,
   onNewProjectOpen,
   onCreate,
@@ -86,9 +88,9 @@ export default function Home({
                 <button
                   key={sample.id}
                   type="button"
-                  disabled={locked}
+                  disabled={locked || loading}
                   className={`rounded-app border px-4 py-4 text-left transition-colors ${
-                    locked
+                    locked || loading
                       ? 'cursor-not-allowed border-border bg-elevated opacity-60'
                       : 'cursor-pointer border-border bg-elevated hover:border-accent hover:bg-accent-soft/30'
                   }`}
@@ -120,8 +122,9 @@ export default function Home({
                 <li key={entry.path}>
                   <button
                     type="button"
-                    className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-hover"
-                    onClick={() => onOpenRecent(entry.path)}
+                    disabled={loading}
+                    className="flex w-full items-center gap-3 px-4 py-3 text-left hover:bg-hover disabled:cursor-not-allowed disabled:opacity-60"
+                    onClick={() => onOpenRecent(entry)}
                   >
                     <div className="min-w-0 flex-1">
                       <div className="truncate font-medium text-text">{entry.title}</div>
@@ -140,14 +143,19 @@ export default function Home({
         )}
 
         <section className="flex flex-wrap items-center gap-3">
-          <button type="button" className={btnPrimary} onClick={() => onNewProjectOpen(true)}>
+          <button
+            type="button"
+            className={btnPrimary}
+            disabled={loading}
+            onClick={() => onNewProjectOpen(true)}
+          >
             New project
           </button>
-          <button type="button" className={btn} onClick={onOpen}>
+          <button type="button" className={btn} disabled={loading} onClick={onOpen}>
             Open from disk…
           </button>
           {edition === 'demo' && (
-            <button type="button" className={btnGhost} onClick={onUnlockFull}>
+            <button type="button" className={btnGhost} disabled={loading} onClick={onUnlockFull}>
               Try Full edition
             </button>
           )}

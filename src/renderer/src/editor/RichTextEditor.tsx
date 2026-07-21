@@ -1,5 +1,17 @@
-import { useCallback, useEffect, useRef, type KeyboardEvent } from 'react'
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  type KeyboardEvent
+} from 'react'
 import { normalizeEditorHtml, toEditorHtml } from '@shared/editor/content'
+
+export interface RichTextEditorHandle {
+  getSelectionText: () => string | null
+  replaceSelection: (plainText: string) => void
+}
 
 interface RichTextEditorProps {
   blockId: string
@@ -11,6 +23,8 @@ interface RichTextEditorProps {
   onRedo?: () => void
   canUndo?: boolean
   canRedo?: boolean
+  onAiEdit?: () => void
+  showAiButton?: boolean
 }
 
 type FormatCommand = {
@@ -33,17 +47,22 @@ const FORMAT_COMMANDS: FormatCommand[] = [
 const toolbarBtn =
   'min-h-8 min-w-8 rounded-md border border-transparent px-2 text-[13px] font-semibold text-muted hover:border-border hover:bg-hover hover:text-text'
 
-export default function RichTextEditor({
-  blockId,
-  value,
-  onChange,
-  onBlur,
-  placeholder = 'Write your scene…',
-  onUndo,
-  onRedo,
-  canUndo,
-  canRedo
-}: RichTextEditorProps) {
+const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(function RichTextEditor(
+  {
+    blockId,
+    value,
+    onChange,
+    onBlur,
+    placeholder = 'Write your scene…',
+    onUndo,
+    onRedo,
+    canUndo,
+    canRedo,
+    onAiEdit,
+    showAiButton = false
+  },
+  ref
+) {
   const editorRef = useRef<HTMLDivElement>(null)
   const lastEmittedRef = useRef(value)
 
@@ -75,6 +94,40 @@ export default function RichTextEditor({
     lastEmittedRef.current = normalized
     onChange(normalized)
   }, [onChange])
+
+  const getSelectionText = useCallback((): string | null => {
+    const el = editorRef.current
+    const sel = window.getSelection()
+    if (!el || !sel || sel.rangeCount === 0) return null
+    const range = sel.getRangeAt(0)
+    if (!el.contains(range.commonAncestorContainer)) return null
+    const text = range.toString().trim()
+    return text || null
+  }, [])
+
+  const replaceSelection = useCallback(
+    (plainText: string) => {
+      const el = editorRef.current
+      if (!el) return
+      el.focus()
+      const sel = window.getSelection()
+      if (!sel || sel.rangeCount === 0) return
+      const range = sel.getRangeAt(0)
+      if (!el.contains(range.commonAncestorContainer)) return
+      range.deleteContents()
+      range.insertNode(document.createTextNode(plainText))
+      range.collapse(false)
+      sel.removeAllRanges()
+      sel.addRange(range)
+      syncContent()
+    },
+    [syncContent]
+  )
+
+  useImperativeHandle(ref, () => ({ getSelectionText, replaceSelection }), [
+    getSelectionText,
+    replaceSelection
+  ])
 
   const runCommand = (command: string, commandValue?: string) => {
     const el = editorRef.current
@@ -133,6 +186,21 @@ export default function RichTextEditor({
             {item.label}
           </button>
         ))}
+        {showAiButton && onAiEdit ? (
+          <>
+            <span className="mx-1 h-5 w-px bg-border" />
+            <button
+              type="button"
+              className={`${toolbarBtn} min-w-[2.5rem] text-accent`}
+              title="AI edit selection"
+              aria-label="AI edit selection"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={onAiEdit}
+            >
+              AI
+            </button>
+          </>
+        ) : null}
         <span className="mx-1 h-5 w-px bg-border" />
         <button
           type="button"
@@ -163,4 +231,6 @@ export default function RichTextEditor({
       />
     </div>
   )
-}
+})
+
+export default RichTextEditor

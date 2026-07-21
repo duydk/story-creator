@@ -1,8 +1,10 @@
 import { matchBackgroundToContext, attributeHint } from './background-registry'
+import { relationRolesHint } from '../bonds/relation-roles'
 import {
   characterAvailabilityAt,
   computeAgeAtTime,
   effectiveBondAttributes,
+  effectiveBondRelationRoles,
   isTimeWithinSpan,
   resolveBlockStoryTime,
   storyTimeToLabel
@@ -162,16 +164,20 @@ export function generateContextNotes(input: ContextInput): SideNote[] {
         const arc = bonds.find((b) => b.fromId === from.id && b.toId === to.id)
         if (!arc) continue
         const attrs = effectiveBondAttributes(arc, storyTime, orderMap, block.id) as typeof arc.initialAttributes
-        if (attrs.length === 0) continue
+        const roles = effectiveBondRelationRoles(arc, storyTime, orderMap, block.id)
+        const roleHint = roles.length ? relationRolesHint(roles) : ''
+        if (attrs.length === 0 && !roleHint) continue
         const key = `bond:${from.id}:${to.id}`
         if (dismissedKeys.has(key)) continue
+        const feelingHint = attrs.length ? attributeHint(attrs) : ''
+        const bodyParts = [roleHint, feelingHint].filter(Boolean)
         notes.push({
           id: key,
           noteKey: key,
           category: 'bond',
           severity: 'info',
           title: `${from.name} → ${to.name}`,
-          body: `${attributeHint(attrs)} (as of ${storyTimeToLabel(storyTime)}).`
+          body: `${bodyParts.join(' · ')} (as of ${storyTimeToLabel(storyTime)}).`
         })
       }
     }

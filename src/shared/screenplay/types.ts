@@ -50,6 +50,29 @@ export const ELEMENT_LABELS: Record<ScreenplayElement, string> = {
   shot: 'Shot'
 }
 
+/** Short labels for the format picker icon column. */
+export const ELEMENT_ABBREV: Record<ScreenplayElement, string> = {
+  fade_in: 'Fi',
+  scene_heading: 'Sc',
+  subheader: 'Su',
+  action: 'Ac',
+  character: 'Ch',
+  parenthetical: '()',
+  dialogue: 'Di',
+  transition: 'Tr',
+  intercut: 'Ic',
+  shot: 'Sh'
+}
+
+/** Modifier+Alt+digit shortcuts — index matches `SCREENPLAY_ELEMENTS`. */
+export const ELEMENT_SHORTCUT_KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '0'] as const
+
+export function elementForShortcutKey(key: string): ScreenplayElement | null {
+  const index = ELEMENT_SHORTCUT_KEYS.indexOf(key as (typeof ELEMENT_SHORTCUT_KEYS)[number])
+  if (index === -1) return null
+  return SCREENPLAY_ELEMENTS[index] ?? null
+}
+
 export interface FormatGuideEntry {
   element: ScreenplayElement
   title: string
@@ -132,6 +155,13 @@ export const SCREENPLAY_PAGE_MARGIN_TOP_PX = 96
 export const SCREENPLAY_PAGE_MARGIN_BOTTOM_PX = 96
 export const SCREENPLAY_PAGE_CONTENT_HEIGHT_PX =
   SCREENPLAY_PAGE_HEIGHT_PX - SCREENPLAY_PAGE_MARGIN_TOP_PX - SCREENPLAY_PAGE_MARGIN_BOTTOM_PX
+
+export type { ScreenplayPageFormat, ScreenplayPageSize } from './page-format'
+export {
+  estimatedLinesPerPage,
+  getScreenplayPageFormat,
+  SCREENPLAY_PAGE_FORMATS
+} from './page-format'
 
 /** Above this line count, skip DOM height measurement for pagination (keeps UI responsive). */
 export const LARGE_SCREENPLAY_LINE_COUNT = 400

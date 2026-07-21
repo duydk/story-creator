@@ -4,6 +4,7 @@ import {
   isScreenplayContent,
   migratePlainToScreenplay,
   nextElementAfter,
+  elementAfterLine,
   parseScreenplayContent,
   serializeScreenplayContent
 } from './serialize'
@@ -40,6 +41,10 @@ describe('screenplay serialize', () => {
   it('follows screenplay element flow after Enter', () => {
     expect(nextElementAfter('character')).toBe('dialogue')
     expect(nextElementAfter('scene_heading')).toBe('action')
+    expect(nextElementAfter('action')).toBe('character')
+    expect(nextElementAfter('dialogue')).toBe('character')
     expect(nextElementAfter('fade_in')).toBe('scene_heading')
+    expect(elementAfterLine()).toBe('scene_heading')
+    expect(elementAfterLine('scene_heading')).toBe('action')
   })
 })

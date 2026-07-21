@@ -16,6 +16,7 @@ export interface EditionLimits {
   paragraphTimeAnchors: boolean
   customAttributes: boolean
   customBackgroundTags: boolean
+  canUseAi: boolean
 }
 
 const DEMO_LIMITS: EditionLimits = {
@@ -33,7 +34,8 @@ const DEMO_LIMITS: EditionLimits = {
   absoluteTimeline: false,
   paragraphTimeAnchors: false,
   customAttributes: false,
-  customBackgroundTags: false
+  customBackgroundTags: false,
+  canUseAi: false
 }
 
 const FULL_LIMITS: EditionLimits = {
@@ -51,7 +53,8 @@ const FULL_LIMITS: EditionLimits = {
   absoluteTimeline: true,
   paragraphTimeAnchors: true,
   customAttributes: true,
-  customBackgroundTags: true
+  customBackgroundTags: true,
+  canUseAi: true
 }
 
 export function getEditionLimits(edition: Edition): EditionLimits {
@@ -77,6 +80,10 @@ export class FeatureGate {
     return current < this.limits.maxCharacters
   }
 
+  canAddBond(current: number): boolean {
+    return current < this.limits.maxBondPairs
+  }
+
   canExport(): boolean {
     return this.limits.canExport
   }
@@ -87,5 +94,9 @@ export class FeatureGate {
 
   canCreateSpanEvent(): boolean {
     return this.limits.spanEvents
+  }
+
+  canUseAi(): boolean {
+    return this.limits.canUseAi
   }
 }

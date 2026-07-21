@@ -8,6 +8,9 @@ import {
   tutorialScreenplayScene8
 } from './serialize'
 import type { ScreenplayLine } from './types'
+import type { CharacterRealName } from '../types'
+import { formatCharacterCueForDisplay, normalizeCharacterCueName } from './cues'
+import { characterCueLabels } from './character-name'
 
 const SLUGLINE_LOCATION_RE =
   /^(?:INT\.|EXT\.|INT\/EXT\.|EXT\/INT\.|I\/E\.)\s+(.+?)(?:\s*-\s*.+)?$/i
@@ -59,23 +62,36 @@ export function screenplayScenes(content: string): ScreenplaySceneRef[] {
 }
 
 /** Strip (V.O.), (O.S.), (CONT'D), etc. from a character cue line. */
-export function normalizeCharacterCueName(text: string): string {
-  return text
-    .trim()
-    .replace(/\s*\([^)]*\)\s*/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
+export { normalizeCharacterCueName, formatCharacterCueForDisplay } from './cues'
 
-/** Title-case a character cue for UI (ALICE → Alice). */
-export function formatCharacterCueForDisplay(text: string): string {
-  const base = normalizeCharacterCueName(text)
-  if (!base) return ''
-  return base
-    .toLowerCase()
-    .split(' ')
-    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ')
+/** Labels used to match screenplay character cues to a bible entry. */
+export { characterCueLabels } from './character-name'
+
+/** Match a screenplay character cue to a story-bible entry by name or alias. */
+export function findCharacterByCue<
+  T extends { name: string; realName?: CharacterRealName; background?: { aliases?: string[] } }
+>(cue: string, characters: T[]): T | null {
+  const normalized = formatCharacterCueForDisplay(cue).toLowerCase()
+  if (!normalized) return null
+
+  for (const character of characters) {
+    for (const label of characterCueLabels(character)) {
+      if (formatCharacterCueForDisplay(label).toLowerCase() === normalized) {
+        return character
+      }
+    }
+  }
+
+  for (const character of characters) {
+    for (const label of characterCueLabels(character)) {
+      const labelLower = formatCharacterCueForDisplay(label).toLowerCase()
+      if (labelLower.startsWith(`${normalized} `) || labelLower.split(' ')[0] === normalized) {
+        return character
+      }
+    }
+  }
+
+  return null
 }
 
 function escapeRegExp(text: string): string {
@@ -86,6 +102,24 @@ function resolveCharacterDisplayName(cueOrName: string, knownNames: string[]): s
   const normalized = formatCharacterCueForDisplay(cueOrName).toLowerCase()
   const bibleMatch = knownNames.find((name) => name.toLowerCase() === normalized)
   return bibleMatch ?? formatCharacterCueForDisplay(cueOrName)
+}
+
+function resolveCharacterBibleName(
+  cueOrName: string,
+  knownCharacters: { name: string; realName?: CharacterRealName; background?: { aliases?: string[] } }[]
+): string {
+  const match = findCharacterByCue(cueOrName, knownCharacters)
+  return match?.name ?? formatCharacterCueForDisplay(cueOrName)
+}
+
+function allBibleNameLabels(
+  characters: { name: string; realName?: CharacterRealName; background?: { aliases?: string[] } }[]
+): string[] {
+  const labels: string[] = []
+  for (const character of characters) {
+    labels.push(...characterCueLabels(character))
+  }
+  return labels
 }
 
 /** Find story-bible character names mentioned in prose (word-boundary match). */
@@ -114,15 +148,19 @@ function sceneCastInLineRange(
   lines: ScreenplayLine[],
   start: number,
   end: number,
-  knownCharacterNames: string[] = []
+  knownCharacters: { name: string; realName?: CharacterRealName; background?: { aliases?: string[] } }[] = []
 ): string[] {
   const speakingKeys = new Set<string>()
   const cast: string[] = []
+  const knownNames = allBibleNameLabels(knownCharacters)
 
   for (let i = start; i < end; i++) {
     const line = lines[i]
     if (line?.element !== 'character' || !line.text.trim()) continue
-    const display = resolveCharacterDisplayName(line.text, knownCharacterNames)
+    const display =
+      knownCharacters.length > 0
+        ? resolveCharacterBibleName(line.text, knownCharacters)
+        : resolveCharacterDisplayName(line.text, knownNames)
     const key = display.toLowerCase()
     if (speakingKeys.has(key)) continue
     speakingKeys.add(key)
@@ -142,7 +180,7 @@ function sceneCastInLineRange(
     }
   }
 
-  for (const name of findMentionedCharacterNames(prose.join('\n'), knownCharacterNames)) {
+  for (const name of findMentionedCharacterNames(prose.join('\n'), knownNames)) {
     const key = name.toLowerCase()
     if (speakingKeys.has(key)) continue
     speakingKeys.add(key)
@@ -169,19 +207,19 @@ function sceneLineRange(
 export function charactersInScreenplayScene(
   content: string,
   sceneLineId: string,
-  knownCharacterNames: string[] = []
+  knownCharacters: { name: string; realName?: CharacterRealName; background?: { aliases?: string[] } }[] = []
 ): string[] {
   if (!isScreenplayContent(content)) return []
   const lines = parseScreenplayContent(content).lines
   const range = sceneLineRange(lines, sceneLineId)
   if (!range) return []
-  return sceneCastInLineRange(lines, range.start, range.end, knownCharacterNames)
+  return sceneCastInLineRange(lines, range.start, range.end, knownCharacters)
 }
 
 /** Map each scene heading line id to its cast (speaking + mentioned). */
 export function charactersByScreenplayScene(
   content: string,
-  knownCharacterNames: string[] = []
+  knownCharacters: { name: string; background?: { aliases?: string[] } }[] = []
 ): Map<string, string[]> {
   const result = new Map<string, string[]>()
   if (!isScreenplayContent(content)) return result
@@ -192,7 +230,7 @@ export function charactersByScreenplayScene(
     const start = headings[i]!
     const end = i + 1 < headings.length ? headings[i + 1]! : lines.length
     const sceneLineId = lines[start]!.id
-    result.set(sceneLineId, sceneCastInLineRange(lines, start, end, knownCharacterNames))
+    result.set(sceneLineId, sceneCastInLineRange(lines, start, end, knownCharacters))
   }
   return result
 }

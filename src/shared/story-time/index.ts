@@ -1,4 +1,6 @@
-import type { StoryTime } from '../types'
+import type { AttributeTransition, BondRelationRole, StoryTime } from '../types'
+import { linkedBlockIds, linkedSceneLineIds } from '../bonds/bond-transitions'
+import { normalizeBondRelationRoles, normalizeMutableRelationRoles } from '../bonds/relation-roles'
 
 function relativeMinutes(t: StoryTime): number | null {
   if (t.kind !== 'relative' || t.day === undefined) return null
@@ -101,42 +103,153 @@ export function characterAvailabilityAt(
   return { alive, inStory, available: alive && inStory }
 }
 
-export function effectiveBondAttributes(
-  arc: {
-    initialAttributes: string[]
-    transitions: {
-      effectiveAfterStoryTime?: StoryTime
-      effectiveAfterBlockId?: string
-      add?: string[]
-      remove?: string[]
-    }[]
-  },
-  at: StoryTime,
-  blockOrderById: Map<string, number>,
-  currentBlockId: string
-): string[] {
-  const attrs = new Set(arc.initialAttributes)
-  const currentOrder = blockOrderById.get(currentBlockId) ?? 0
+type BondTransition = Pick<
+  AttributeTransition,
+  | 'effectiveAfterStoryTime'
+  | 'effectiveAfterBlockId'
+  | 'linkedBlockIds'
+  | 'linkedSceneLineIds'
+  | 'add'
+  | 'remove'
+  | 'addRoles'
+  | 'removeRoles'
+>
 
-  const sorted = [...arc.transitions].sort((a, b) => {
+function transitionBlockAnchorOrder(
+  tr: BondTransition,
+  blockOrderById: Map<string, number>
+): number {
+  const blockIds = linkedBlockIds(tr)
+  if (blockIds.length) {
+    return Math.max(...blockIds.map((id) => blockOrderById.get(id) ?? 0))
+  }
+  if (tr.effectiveAfterBlockId) {
+    return blockOrderById.get(tr.effectiveAfterBlockId) ?? 0
+  }
+  return -1
+}
+
+function transitionSceneAnchorOrder(
+  tr: BondTransition,
+  sceneOrderById: Map<string, number>
+): number {
+  const sceneIds = linkedSceneLineIds(tr)
+  if (!sceneIds.length) return -1
+  return Math.max(...sceneIds.map((id) => sceneOrderById.get(id) ?? 0))
+}
+
+function sortBondTransitions(
+  transitions: BondTransition[],
+  blockOrderById: Map<string, number>,
+  sceneOrderById?: Map<string, number>
+): BondTransition[] {
+  return [...transitions].sort((a, b) => {
+    const aBlocks = linkedBlockIds(a)
+    const bBlocks = linkedBlockIds(b)
+    const aScenes = linkedSceneLineIds(a)
+    const bScenes = linkedSceneLineIds(b)
+    const aUsesTime =
+      a.effectiveAfterStoryTime && aBlocks.length === 0 && aScenes.length === 0
+    const bUsesTime =
+      b.effectiveAfterStoryTime && bBlocks.length === 0 && bScenes.length === 0
+
+    if (aUsesTime && bUsesTime && a.effectiveAfterStoryTime && b.effectiveAfterStoryTime) {
+      return compareStoryTime(a.effectiveAfterStoryTime, b.effectiveAfterStoryTime)
+    }
+
+    const aOrder = Math.max(
+      transitionBlockAnchorOrder(a, blockOrderById),
+      sceneOrderById ? transitionSceneAnchorOrder(a, sceneOrderById) : -1
+    )
+    const bOrder = Math.max(
+      transitionBlockAnchorOrder(b, blockOrderById),
+      sceneOrderById ? transitionSceneAnchorOrder(b, sceneOrderById) : -1
+    )
+    if (aOrder >= 0 || bOrder >= 0) return aOrder - bOrder
     if (a.effectiveAfterStoryTime && b.effectiveAfterStoryTime) {
       return compareStoryTime(a.effectiveAfterStoryTime, b.effectiveAfterStoryTime)
     }
-    const ao = a.effectiveAfterBlockId ? (blockOrderById.get(a.effectiveAfterBlockId) ?? 0) : 0
-    const bo = b.effectiveAfterBlockId ? (blockOrderById.get(b.effectiveAfterBlockId) ?? 0) : 0
-    return ao - bo
+    return 0
   })
+}
 
-  for (const tr of sorted) {
-    let applies = false
-    if (tr.effectiveAfterStoryTime) {
-      applies = compareStoryTime(at, tr.effectiveAfterStoryTime) >= 0
-    } else if (tr.effectiveAfterBlockId) {
-      applies = currentOrder >= (blockOrderById.get(tr.effectiveAfterBlockId) ?? 0)
+function transitionAppliesAt(
+  tr: BondTransition,
+  at: StoryTime,
+  blockOrderById: Map<string, number>,
+  currentBlockId: string,
+  sceneOrderById?: Map<string, number>,
+  currentSceneLineId?: string
+): boolean {
+  const blockIds = linkedBlockIds(tr)
+  const sceneIds = linkedSceneLineIds(tr)
+
+  if (blockIds.length) {
+    const currentOrder = blockOrderById.get(currentBlockId) ?? 0
+    const anchorOrder = Math.max(...blockIds.map((id) => blockOrderById.get(id) ?? 0))
+    return currentOrder >= anchorOrder
+  }
+
+  if (sceneIds.length && sceneOrderById && currentSceneLineId) {
+    const currentOrder = sceneOrderById.get(currentSceneLineId) ?? 0
+    const anchorOrder = Math.max(...sceneIds.map((id) => sceneOrderById.get(id) ?? 0))
+    return currentOrder >= anchorOrder
+  }
+
+  if (tr.effectiveAfterStoryTime && blockIds.length === 0 && sceneIds.length === 0) {
+    return compareStoryTime(at, tr.effectiveAfterStoryTime) >= 0
+  }
+
+  if (tr.effectiveAfterBlockId) {
+    const currentOrder = blockOrderById.get(currentBlockId) ?? 0
+    return currentOrder >= (blockOrderById.get(tr.effectiveAfterBlockId) ?? 0)
+  }
+
+  return false
+}
+
+export function effectiveBondAttributes(
+  arc: {
+    initialAttributes: string[]
+    transitions: BondTransition[]
+  },
+  at: StoryTime,
+  blockOrderById: Map<string, number>,
+  currentBlockId: string,
+  sceneOrderById?: Map<string, number>,
+  currentSceneLineId?: string
+): string[] {
+  const attrs = new Set(arc.initialAttributes)
+
+  for (const tr of sortBondTransitions(arc.transitions, blockOrderById, sceneOrderById)) {
+    if (!transitionAppliesAt(tr, at, blockOrderById, currentBlockId, sceneOrderById, currentSceneLineId)) {
+      continue
     }
-    if (!applies) continue
     tr.remove?.forEach((r) => attrs.delete(r))
     tr.add?.forEach((a) => attrs.add(a))
   }
   return [...attrs]
+}
+
+export function effectiveBondRelationRoles(
+  arc: {
+    relationRoles?: BondRelationRole[]
+    transitions: BondTransition[]
+  },
+  at: StoryTime,
+  blockOrderById: Map<string, number>,
+  currentBlockId: string,
+  sceneOrderById?: Map<string, number>,
+  currentSceneLineId?: string
+): BondRelationRole[] {
+  const roles = new Set(normalizeBondRelationRoles(arc.relationRoles))
+
+  for (const tr of sortBondTransitions(arc.transitions, blockOrderById, sceneOrderById)) {
+    if (!transitionAppliesAt(tr, at, blockOrderById, currentBlockId, sceneOrderById, currentSceneLineId)) {
+      continue
+    }
+    normalizeMutableRelationRoles(tr.removeRoles).forEach((role) => roles.delete(role))
+    normalizeMutableRelationRoles(tr.addRoles).forEach((role) => roles.add(role))
+  }
+  return normalizeBondRelationRoles([...roles])
 }

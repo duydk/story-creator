@@ -160,13 +160,13 @@ export function nextElementAfter(current: ScreenplayElement): ScreenplayElement 
     case 'subheader':
       return 'action'
     case 'action':
-      return 'action'
+      return 'character'
     case 'character':
       return 'dialogue'
     case 'parenthetical':
       return 'dialogue'
     case 'dialogue':
-      return 'action'
+      return 'character'
     case 'transition':
       return 'scene_heading'
     case 'intercut':
@@ -176,6 +176,12 @@ export function nextElementAfter(current: ScreenplayElement): ScreenplayElement 
     default:
       return 'action'
   }
+}
+
+/** Suggested element when inserting after `previous` (start of script when omitted). */
+export function elementAfterLine(previous?: ScreenplayElement | null): ScreenplayElement {
+  if (!previous) return 'scene_heading'
+  return nextElementAfter(previous)
 }
 
 export function cycleElement(current: ScreenplayElement): ScreenplayElement {

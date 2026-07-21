@@ -1,15 +1,14 @@
-import { useState, type ReactNode } from 'react'
-import type { EditionLimits, ProjectSnapshot, SideNote } from '@shared/types'
-import type { ScreenplayElement } from '@shared/screenplay/types'
+import { useEffect, useRef } from 'react'
+import type { Character, EditionLimits, ProjectSnapshot, SideNote } from '@shared/types'
 import { storyTimeToLabel } from '@shared/story-time'
 import type { ScreenplaySceneRef } from '@shared/screenplay/scenes'
-import ScreenplayToolbar from './editor/ScreenplayToolbar'
-import UndoRedoButtons from './editor/UndoRedoButtons'
-import type { ScreenplayEditorHandle } from './editor/ScreenplayEditor'
+import { formatCharacterCueForDisplay } from '@shared/screenplay/scenes'
+import { formatRealName } from '@shared/screenplay/character-name'
+import { BibleSidebarLists } from './BibleEditor'
 
 const btnSm = 'rounded-lg border border-border bg-hover px-2.5 py-1 text-xs text-text hover:border-accent'
 
-type SidebarTab = 'outline' | 'bible' | 'context'
+export type ScriptSidebarTab = 'outline' | 'bible' | 'context'
 
 const tabBtn =
   'flex-1 border-b-2 px-2 py-2.5 text-[11px] font-semibold tracking-wide uppercase transition-colors'
@@ -26,7 +25,15 @@ interface ScriptPanelSidebarProps {
   onAddScene: () => void
   onRemoveScene: (lineId: string) => void
   onDismissNote: (noteKey: string) => void
-  characterName: (id: string) => string
+  limits: EditionLimits | null
+  activeTab: ScriptSidebarTab
+  onTabChange: (tab: ScriptSidebarTab) => void
+  bibleSelectedCharacterId: string | null
+  bibleSelectedBondId: string | null
+  onSelectBibleCharacter: (id: string) => void
+  onSelectBibleBond: (id: string) => void
+  onAddBibleCharacter: () => void
+  onAddBibleBond: () => void
 }
 
 /** Left sidebar — Outline / Bible / Context tabs. */
@@ -40,21 +47,27 @@ export function ScriptPanelSidebar({
   onAddScene,
   onRemoveScene,
   onDismissNote,
-  characterName
+  limits,
+  activeTab,
+  onTabChange,
+  bibleSelectedCharacterId,
+  bibleSelectedBondId,
+  onSelectBibleCharacter,
+  onSelectBibleBond,
+  onAddBibleCharacter,
+  onAddBibleBond
 }: ScriptPanelSidebarProps) {
-  const [tab, setTab] = useState<SidebarTab>('outline')
-
   return (
-    <aside className="flex min-h-0 w-[280px] shrink-0 flex-col border-r border-border bg-elevated">
+    <aside className="flex h-full min-h-0 w-full flex-col bg-elevated">
       <div className="flex shrink-0 border-b border-border" role="tablist">
         {(['outline', 'bible', 'context'] as const).map((id) => (
           <button
             key={id}
             type="button"
             role="tab"
-            aria-selected={tab === id}
-            className={`${tabBtn} ${tab === id ? tabActive : tabIdle}`}
-            onClick={() => setTab(id)}
+            aria-selected={activeTab === id}
+            className={`${tabBtn} ${activeTab === id ? tabActive : tabIdle}`}
+            onClick={() => onTabChange(id)}
           >
             {id === 'outline' ? 'Outline' : id === 'bible' ? 'Bible' : 'Context'}
           </button>
@@ -62,7 +75,7 @@ export function ScriptPanelSidebar({
       </div>
 
       <div className="min-h-0 flex-1 overflow-auto p-2" role="tabpanel">
-        {tab === 'outline' && (
+        {activeTab === 'outline' && (
           <OutlinePanel
             scriptScenes={scriptScenes}
             selectedSceneLineId={selectedSceneLineId}
@@ -71,10 +84,20 @@ export function ScriptPanelSidebar({
             onRemoveScene={onRemoveScene}
           />
         )}
-        {tab === 'bible' && (
-          <BiblePanel project={project} isFull={isFull} characterName={characterName} />
+        {activeTab === 'bible' && (
+          <BibleSidebarLists
+            project={project}
+            limits={limits}
+            showEvents={isFull}
+            selectedCharacterId={bibleSelectedCharacterId}
+            selectedBondId={bibleSelectedBondId}
+            onSelectCharacter={onSelectBibleCharacter}
+            onSelectBond={onSelectBibleBond}
+            onAddCharacter={onAddBibleCharacter}
+            onAddBond={onAddBibleBond}
+          />
         )}
-        {tab === 'context' && (
+        {activeTab === 'context' && (
           <ContextPanel notes={notes} isFull={isFull} onDismissNote={onDismissNote} />
         )}
       </div>
@@ -88,73 +111,34 @@ interface ScriptToolsSidebarProps {
   isFull: boolean
   activeScriptScene?: ScreenplaySceneRef
   activeSceneCharacters: string[]
-  focusedScreenplayElement: ScreenplayElement | null
-  isLargeScript: boolean
-  editorRef: React.RefObject<ScreenplayEditorHandle | null>
-  canUndo: boolean
-  canRedo: boolean
-  onUndo: () => void
-  onRedo: () => void
-  onHome: () => void
-  onNew: () => void
-  onOpen: () => void
-  onImportScript: () => void
-  onExport?: () => void
-  onUnlockFull?: () => void
+  activeCharacter?: Character | null
+  activeCharacterCue?: string | null
+  isCharacterFocused?: boolean
 }
 
-/** Right sidebar — project menu, scene info, undo/redo, format toolbar. */
+/** Right sidebar — project info, scene info, focused character. */
 export function ScriptToolsSidebar({
   projectTitle,
   limits,
   isFull,
   activeScriptScene,
   activeSceneCharacters,
-  focusedScreenplayElement,
-  isLargeScript,
-  editorRef,
-  canUndo,
-  canRedo,
-  onUndo,
-  onRedo,
-  onHome,
-  onNew,
-  onOpen,
-  onImportScript,
-  onExport,
-  onUnlockFull
+  activeCharacter,
+  activeCharacterCue,
+  isCharacterFocused = false
 }: ScriptToolsSidebarProps) {
   return (
-    <aside className="flex min-h-0 w-[280px] shrink-0 flex-col border-l border-border bg-elevated">
+    <aside className="flex h-full min-h-0 w-full flex-col bg-elevated">
       <div className="min-h-0 flex-1 space-y-3 overflow-auto p-3">
-        <div className="space-y-2 border-b border-border pb-3">
+        <div className="border-b border-border pb-3">
           <h2 className="m-0 text-sm font-semibold tracking-wide text-text">{projectTitle}</h2>
-          <div className="flex flex-wrap gap-1">
-            <button type="button" className={btnSm} onClick={onHome}>
-              Home
-            </button>
-            <button type="button" className={btnSm} onClick={onNew}>
-              New
-            </button>
-            <button type="button" className={btnSm} onClick={onOpen}>
-              Open
-            </button>
-            <button type="button" className={btnSm} onClick={onImportScript}>
-              Import script
-            </button>
-            {isFull && onExport ? (
-              <button type="button" className={btnSm} onClick={onExport}>
-                Export
-              </button>
-            ) : onUnlockFull ? (
-              <button type="button" className={btnSm} onClick={onUnlockFull}>
-                Upgrade
-              </button>
-            ) : null}
-          </div>
         </div>
 
-        <div className="space-y-1">
+        {isCharacterFocused && (
+          <CharacterDetailPanel character={activeCharacter} cue={activeCharacterCue ?? ''} />
+        )}
+
+        <div className="space-y-1 border-t border-border pt-3">
           {activeScriptScene ? (
             <>
               <p className="m-0 text-[13px] font-semibold leading-snug text-text">
@@ -172,23 +156,77 @@ export function ScriptToolsSidebar({
             <p className="m-0 text-[10px] text-success">Up to {limits.maxNotesPerBlock} notes</p>
           )}
         </div>
-
-        <UndoRedoButtons canUndo={canUndo} canRedo={canRedo} onUndo={onUndo} onRedo={onRedo} />
-
-        {isLargeScript && (
-          <p className="m-0 rounded-md bg-hover px-2 py-1.5 text-[10px] leading-snug text-muted">
-            Large script — fast pagination. Height layout is simplified.
-          </p>
-        )}
-
-        <ScreenplayToolbar
-          variant="sidebar"
-          activeElement={focusedScreenplayElement}
-          onPrepareAction={() => editorRef.current?.prepareToolbarAction()}
-          onSetElement={(element) => editorRef.current?.setElementOnFocused(element)}
-        />
       </div>
     </aside>
+  )
+}
+
+function CharacterDetailPanel({
+  character,
+  cue
+}: {
+  character?: Character | null
+  cue: string
+}) {
+  const displayName = formatCharacterCueForDisplay(cue) || cue.trim() || 'Unnamed character'
+
+  return (
+    <div className="space-y-2 border-t border-border pt-3">
+      <span className="text-[10px] font-bold tracking-widest text-muted uppercase">Character</span>
+      {character ? (
+        <div className="rounded-app border border-border bg-bg p-3">
+          <p className="m-0 text-[13px] font-semibold text-text">{character.name}</p>
+          {formatRealName(character.realName) &&
+            formatRealName(character.realName) !== character.name && (
+              <p className="m-0 mt-1 text-[11px] text-muted">
+                Legal name: {formatRealName(character.realName)}
+              </p>
+            )}
+          {character.description && (
+            <p className="m-0 mt-1 text-[12px] leading-snug text-muted">{character.description}</p>
+          )}
+          {(character.background.aliases?.length ?? 0) > 0 && (
+            <p className="m-0 mt-1 text-[11px] text-muted">
+              Aliases: {character.background.aliases!.join(', ')}
+            </p>
+          )}
+          {character.lifecycle.ageAtStoryStart && (
+            <p className="m-0 mt-1.5 text-[11px] text-muted">
+              Age {character.lifecycle.ageAtStoryStart.years} at Day 0
+            </p>
+          )}
+          {character.background.tags.length > 0 && (
+            <div className="mt-2">
+              {character.background.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="mt-1 mr-1 inline-block rounded bg-hover px-1.5 py-0.5 text-[10px]"
+                >
+                  {tag}
+                </span>
+              ))}
+            </div>
+          )}
+          {character.background.motives?.map((motive) => (
+            <p key={motive.id} className="m-0 mt-2 text-xs leading-snug text-muted italic">
+              {motive.summary}
+            </p>
+          ))}
+          {character.background.narrative && (
+            <p className="m-0 mt-2 text-[12px] leading-normal text-muted">
+              {character.background.narrative}
+            </p>
+          )}
+        </div>
+      ) : (
+        <div className="rounded-app border border-border bg-bg p-3">
+          <p className="m-0 text-[13px] font-semibold text-text">{displayName}</p>
+          <p className="m-0 mt-1 text-[12px] leading-snug text-muted">
+            Not in the story bible yet.
+          </p>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -205,8 +243,18 @@ function OutlinePanel({
   onAddScene: () => void
   onRemoveScene: (lineId: string) => void
 }) {
+  const listRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    if (!selectedSceneLineId || !listRef.current) return
+    const selected = listRef.current.querySelector<HTMLElement>(
+      `[data-scene-line-id="${selectedSceneLineId}"]`
+    )
+    selected?.scrollIntoView({ block: 'nearest' })
+  }, [selectedSceneLineId])
+
   return (
-    <div>
+    <div ref={listRef}>
       <div className="mb-2 flex items-center justify-between gap-2 px-1">
         <span className="text-[10px] font-bold tracking-widest text-muted uppercase">Scenes</span>
         <button type="button" className={btnSm} onClick={onAddScene} title="Add scene after current">
@@ -218,6 +266,7 @@ function OutlinePanel({
           <div key={scene.lineId} className="group mb-1 flex items-stretch gap-1">
             <button
               type="button"
+              data-scene-line-id={scene.lineId}
               className={`min-w-0 flex-1 rounded-app px-3 py-2.5 text-left ${
                 selectedSceneLineId === scene.lineId
                   ? 'bg-accent-soft text-accent'
@@ -245,97 +294,6 @@ function OutlinePanel({
           </div>
         ))}
     </div>
-  )
-}
-
-function BiblePanel({
-  project,
-  isFull,
-  characterName
-}: {
-  project: ProjectSnapshot
-  isFull: boolean
-  characterName: (id: string) => string
-}) {
-  return (
-    <>
-      <Section title="Characters">
-        <ul className="m-0 list-none p-0">
-          {project.characters.map((c) => (
-            <li key={c.id} className="border-b border-border px-2 py-2 text-[13px]">
-              <strong>{c.name}</strong>
-              {c.lifecycle.ageAtStoryStart && (
-                <span className="text-[11px] text-muted">
-                  {' '}
-                  · age {c.lifecycle.ageAtStoryStart.years} at Day 0
-                </span>
-              )}
-              <div>
-                {c.background.tags.map((t) => (
-                  <span
-                    key={t}
-                    className="mt-1 mr-1 inline-block rounded bg-hover px-1.5 py-0.5 text-[10px]"
-                  >
-                    {t}
-                  </span>
-                ))}
-              </div>
-              {c.background.motives?.map((m) => (
-                <p key={m.id} className="mt-1.5 text-xs text-muted italic">
-                  {m.summary}
-                </p>
-              ))}
-            </li>
-          ))}
-        </ul>
-      </Section>
-
-      {isFull && project.events.length > 0 && (
-        <Section title="Events">
-          <ul className="m-0 list-none p-0">
-            {project.events.map((e) => (
-              <li key={e.id} className="border-b border-border px-2 py-2 text-[13px]">
-                <strong>{e.name}</strong>
-                <span className="text-[11px] text-muted">
-                  {' '}
-                  · {e.kind} · {e.startTime ? storyTimeToLabel(e.startTime) : 'unscheduled'}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-
-      {isFull && project.bonds.length > 0 && (
-        <Section title="Relationships">
-          <ul className="m-0 list-none p-0">
-            {project.bonds.map((b) => (
-              <li key={b.id} className="border-b border-border px-2 py-2 text-[13px]">
-                <strong>
-                  {characterName(b.fromId)} → {characterName(b.toId)}
-                </strong>
-                <div>
-                  {b.initialAttributes.map((a) => (
-                    <span
-                      key={a}
-                      className="mt-1 mr-1 inline-block rounded bg-chip-bond px-1.5 py-0.5 text-[10px] text-accent"
-                    >
-                      {a}
-                    </span>
-                  ))}
-                  {b.transitions.length > 0 && (
-                    <span className="text-[11px] text-muted">
-                      {' '}
-                      · {b.transitions.length} turning point(s)
-                    </span>
-                  )}
-                </div>
-              </li>
-            ))}
-          </ul>
-        </Section>
-      )}
-    </>
   )
 }
 
@@ -381,16 +339,5 @@ function ContextPanel({
         </div>
       ))}
     </>
-  )
-}
-
-function Section({ title, children }: { title: string; children: ReactNode }) {
-  return (
-    <section className="mb-3">
-      <h3 className="m-0 mb-1.5 px-1 text-[10px] font-bold tracking-widest text-muted uppercase">
-        {title}
-      </h3>
-      {children}
-    </section>
   )
 }

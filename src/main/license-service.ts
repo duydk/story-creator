@@ -10,6 +10,11 @@ interface LicenseState {
 
 const DEFAULT: LicenseState = { edition: 'demo' }
 
+function isDevelopmentMode(): boolean {
+  // electron-vite dev sets ELECTRON_RENDERER_URL; app.isPackaged can be true in some dev setups
+  return Boolean(process.env.ELECTRON_RENDERER_URL) || !app.isPackaged
+}
+
 export class LicenseService {
   private state: LicenseState
   private readonly path: string
@@ -19,7 +24,7 @@ export class LicenseService {
     const dir = join(app.getPath('userData'), 'config')
     mkdirSync(dir, { recursive: true })
     this.path = join(dir, 'license.json')
-    this.state = app.isPackaged ? this.load() : { edition: 'full' }
+    this.state = isDevelopmentMode() ? { edition: 'full' } : this.load()
     this.gate = new FeatureGate(this.state.edition)
   }
 

@@ -1,21 +1,17 @@
-import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, forwardRef, memo, type KeyboardEvent, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, forwardRef, memo, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type MutableRefObject } from 'react'
 import {
   createScreenplayLine,
   cycleElement,
+  elementAfterLine,
   elementPlaceholder,
   nextElementAfter,
   parseScreenplayContent,
   serializeScreenplayContent
 } from '@shared/screenplay/serialize'
-import {
-  paginateScreenplay,
-  paginateScreenplayByHeight,
-  screenplayPagesEqual,
-  type ScreenplayPage
-} from '@shared/screenplay/pages'
-import { SCREENPLAY_PAGE_CONTENT_HEIGHT_PX, LARGE_SCREENPLAY_LINE_COUNT, type ScreenplayElement, type ScreenplayLine } from '@shared/screenplay/types'
+import { elementForShortcutKey, type ScreenplayElement, type ScreenplayLine } from '@shared/screenplay/types'
 import { sceneNumberByLineId } from '@shared/screenplay/utils'
 import ScreenplayToolbar from './ScreenplayToolbar'
+import ScreenplayBlockGutter from './ScreenplayBlockGutter'
 import './screenplay.css'
 
 const JOINABLE_ELEMENTS = new Set<ScreenplayElement>(['action', 'dialogue', 'parenthetical'])
@@ -33,6 +29,8 @@ function joinText(left: string, right: string): { text: string; cursorAtJoin: nu
 export interface ScreenplayEditorHandle {
   setElementOnFocused: (element: ScreenplayElement) => void
   prepareToolbarAction: () => void
+  getSelectionText: () => string | null
+  replaceSelection: (text: string) => void
 }
 
 interface ScreenplayEditorProps {
@@ -44,22 +42,42 @@ interface ScreenplayEditorProps {
   onRedo?: () => void
   canUndo?: boolean
   canRedo?: boolean
-  /** When true, only render paginated pages (toolbar/chrome lives in sidebar). */
-  pagesOnly?: boolean
-  /** Scroll the editor to this screenplay line (e.g. when selecting a scene in the outline). */
+  /** Hide the built-in toolbar (e.g. when using the script top bar). */
+  showToolbar?: boolean
   scrollToLineId?: string | null
   onSceneFocus?: (lineId: string) => void
-  /** Called after a scroll-to-line request has been handled (clears parent state). */
+  onVisibleSceneChange?: (lineId: string) => void
   onScrollToLineHandled?: () => void
-  /** Fires when the focused line's element type changes. */
   onFocusedElementChange?: (element: ScreenplayElement | null) => void
+  onFocusedCharacterCue?: (cue: string | null) => void
+  onFocusedLineIdChange?: (lineId: string | null) => void
 }
 
-function linesStructureKey(lines: ScreenplayLine[]): string {
-  return lines.map((line) => `${line.id}\t${line.element}`).join('\n')
-}
+function sceneLineIdAtScrollAnchor(
+  sceneHeadingIds: string[],
+  lineElements: Map<string, HTMLTextAreaElement>,
+  container: HTMLDivElement,
+  anchorRatio = 0.22
+): string | null {
+  if (sceneHeadingIds.length === 0) return null
 
-const EMIT_DEBOUNCE_MS = 300
+  const anchor = container.scrollTop + container.clientHeight * anchorRatio
+  const containerTop = container.getBoundingClientRect().top
+  let activeId = sceneHeadingIds[0]!
+
+  for (const id of sceneHeadingIds) {
+    const el = lineElements.get(id)
+    if (!el) continue
+    const lineTop = el.getBoundingClientRect().top - containerTop + container.scrollTop
+    if (lineTop <= anchor + 1) {
+      activeId = id
+    } else {
+      break
+    }
+  }
+
+  return activeId
+}
 
 const LineField = memo(function LineField({
   line,
@@ -82,7 +100,7 @@ const LineField = memo(function LineField({
   lineRefs: MutableRefObject<Map<string, HTMLTextAreaElement>>
   onUpdate: (id: string, patch: Partial<ScreenplayLine>) => void
   onKeyDown: (index: number, line: ScreenplayLine, e: KeyboardEvent<HTMLTextAreaElement>) => void
-  onBlur?: () => void
+  onBlur?: (e: FocusEvent<HTMLTextAreaElement>) => void
   onFocus: (id: string) => void
   onSceneFocus?: (lineId: string) => void
   onUndo?: () => void
@@ -116,6 +134,7 @@ const LineField = memo(function LineField({
           onSceneFocus?.(line.id)
         }
       }}
+      onMouseDown={() => onFocus(line.id)}
       onChange={(e) => {
         onUpdate(line.id, { text: e.target.value })
         autoResize(e.target)
@@ -167,36 +186,7 @@ const LineField = memo(function LineField({
   prev.canRedo === next.canRedo
 )
 
-const MeasureLine = memo(function MeasureLine({
-  line,
-  measureRef
-}: {
-  line: ScreenplayLine
-  measureRef: (id: string, el: HTMLDivElement | null) => void
-}) {
-  const text = line.text || '\u00a0'
-  const className = `screenplay-measure-text screenplay-line screenplay-${line.element}`
-
-  if (line.element === 'scene_heading') {
-    return (
-      <div ref={(el) => measureRef(line.id, el)}>
-        <div className="screenplay-scene-heading-row">
-          <div className={className}>{text}</div>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div ref={(el) => measureRef(line.id, el)} className={className}>
-      {text}
-    </div>
-  )
-}, (prev, next) =>
-  prev.line.id === next.line.id &&
-  prev.line.text === next.line.text &&
-  prev.line.element === next.line.element
-)
+const EMIT_DEBOUNCE_MS = 300
 
 export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(function ScreenplayEditor(
   {
@@ -209,38 +199,62 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     canUndo,
     canRedo,
     onSceneFocus,
+    onVisibleSceneChange,
     scrollToLineId,
     onScrollToLineHandled,
     onFocusedElementChange,
-    pagesOnly = false
+    onFocusedCharacterCue,
+    onFocusedLineIdChange,
+    showToolbar = false
   },
   ref
 ) {
   const [lines, setLines] = useState<ScreenplayLine[]>(() => parseScreenplayContent(value).lines)
-  const useHeightPagination = lines.length <= LARGE_SCREENPLAY_LINE_COUNT
   const linesRef = useRef(lines)
   linesRef.current = lines
   const lineRefs = useRef<Map<string, HTMLTextAreaElement>>(new Map())
-  const measureRefs = useRef<Map<string, HTMLDivElement>>(new Map())
-  const lineHeightsRef = useRef<Map<string, number>>(new Map())
-  const dirtyMeasureLineIds = useRef(new Set<string>())
-  const linesStructureRef = useRef('')
   const focusedLineRef = useRef<string | null>(null)
   const restoreFocusLineId = useRef<string | null>(null)
   const lastScrolledToLineId = useRef<string | null>(null)
-  const pagesContainerRef = useRef<HTMLDivElement>(null)
+  const scrollSpyPausedRef = useRef(false)
+  const visibleSceneLineIdRef = useRef<string | null>(null)
+  const scrollContainerRef = useRef<HTMLDivElement>(null)
   const lastEmittedRef = useRef(value)
   const pendingEmitRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const pendingLinesRef = useRef<ScreenplayLine[] | null>(null)
-  const [pages, setPages] = useState<ScreenplayPage[]>(() =>
-    paginateScreenplay(parseScreenplayContent(value).lines)
-  )
   const [focusedElement, setFocusedElement] = useState<ScreenplayElement | null>(null)
+  const [draggedIndex, setDraggedIndex] = useState<number | null>(null)
+  const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null)
+  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
+  const draggedIndexRef = useRef<number | null>(null)
+  const ephemeralLineIds = useRef(new Set<string>())
+
+  const markEphemeralLine = useCallback((lineId: string) => {
+    ephemeralLineIds.current.add(lineId)
+  }, [])
+
+  const commitEphemeralLine = useCallback((lineId: string) => {
+    ephemeralLineIds.current.delete(lineId)
+  }, [])
 
   const emitFocusedElement = useCallback((element: ScreenplayElement | null) => {
     setFocusedElement(element)
     onFocusedElementChange?.(element)
   }, [onFocusedElementChange])
+
+  const emitFocusedCharacterCue = useCallback((cue: string | null) => {
+    onFocusedCharacterCue?.(cue)
+  }, [onFocusedCharacterCue])
+
+  const emitFocusedLineId = useCallback((lineId: string | null) => {
+    onFocusedLineIdChange?.(lineId)
+  }, [onFocusedLineIdChange])
+
+  const lineTextFromEditor = useCallback((id: string, fallback = ''): string => {
+    const el = lineRefs.current.get(id)
+    if (el) return el.value
+    return linesRef.current.find((l) => l.id === id)?.text ?? fallback
+  }, [])
 
   const flushEmit = useCallback(() => {
     if (pendingEmitRef.current) {
@@ -275,20 +289,15 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     [flushEmit, onChange]
   )
 
-  const markAllLinesDirtyForMeasure = useCallback((next: ScreenplayLine[]) => {
-    dirtyMeasureLineIds.current = new Set(next.map((line) => line.id))
-  }, [])
-
-  const registerMeasureRef = useCallback((id: string, el: HTMLDivElement | null) => {
-    if (el) measureRefs.current.set(id, el)
-    else measureRefs.current.delete(id)
-  }, [])
-
   const handleLineFocus = useCallback((id: string) => {
     focusedLineRef.current = id
     const line = linesRef.current.find((l) => l.id === id)
-    emitFocusedElement(line?.element ?? null)
-  }, [emitFocusedElement])
+    const text = lineTextFromEditor(id, line?.text ?? '')
+    const element = line?.element ?? null
+    emitFocusedLineId(id)
+    emitFocusedElement(element)
+    emitFocusedCharacterCue(element === 'character' ? text : null)
+  }, [emitFocusedCharacterCue, emitFocusedElement, emitFocusedLineId, lineTextFromEditor])
 
   const captureActiveLineId = (): string | null => {
     for (const [id, el] of lineRefs.current.entries()) {
@@ -303,18 +312,14 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     const end = el.value.length
     el.focus({ preventScroll: true })
     el.setSelectionRange(end, end)
-    focusedLineRef.current = lineId
+    handleLineFocus(lineId)
   }
 
   useEffect(() => {
     const parsed = parseScreenplayContent(value).lines
     setLines(parsed)
-    setPages(paginateScreenplay(parsed))
     lastEmittedRef.current = value
-    linesStructureRef.current = linesStructureKey(parsed)
-    measureRefs.current.clear()
-    lineHeightsRef.current.clear()
-    dirtyMeasureLineIds.current = new Set(parsed.map((line) => line.id))
+    ephemeralLineIds.current.clear()
     if (pendingEmitRef.current) {
       clearTimeout(pendingEmitRef.current)
       pendingEmitRef.current = null
@@ -331,23 +336,72 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     pendingLinesRef.current = null
     const parsed = parseScreenplayContent(value).lines
     setLines(parsed)
-    linesStructureRef.current = ''
-    markAllLinesDirtyForMeasure(parsed)
     lastEmittedRef.current = value
-  }, [value, markAllLinesDirtyForMeasure])
+    ephemeralLineIds.current.clear()
+  }, [value])
 
   useEffect(() => () => flushEmit(), [flushEmit])
 
   const sceneNumbers = useMemo(() => sceneNumberByLineId(lines), [lines])
-  const lineIndexById = useMemo(() => {
-    const map = new Map<string, number>()
-    lines.forEach((line, index) => map.set(line.id, index))
-    return map
-  }, [lines])
+  const sceneHeadingLineIds = useMemo(
+    () => lines.filter((line) => line.element === 'scene_heading').map((line) => line.id),
+    [lines]
+  )
+  const sceneHeadingLineIdsRef = useRef(sceneHeadingLineIds)
+  sceneHeadingLineIdsRef.current = sceneHeadingLineIds
+
+  const reportVisibleScene = useCallback(() => {
+    if (scrollSpyPausedRef.current || !onVisibleSceneChange) return
+    const container = scrollContainerRef.current
+    if (!container) return
+
+    const sceneId = sceneLineIdAtScrollAnchor(
+      sceneHeadingLineIdsRef.current,
+      lineRefs.current,
+      container
+    )
+    if (!sceneId || sceneId === visibleSceneLineIdRef.current) return
+
+    visibleSceneLineIdRef.current = sceneId
+    onVisibleSceneChange(sceneId)
+  }, [onVisibleSceneChange])
+
+  useEffect(() => {
+    const container = scrollContainerRef.current
+    if (!container) return
+
+    let frame = 0
+    const onScroll = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(reportVisibleScene)
+    }
+
+    container.addEventListener('scroll', onScroll, { passive: true })
+    frame = requestAnimationFrame(reportVisibleScene)
+
+    return () => {
+      container.removeEventListener('scroll', onScroll)
+      cancelAnimationFrame(frame)
+    }
+  }, [reportVisibleScene, lines.length])
+
+  useEffect(() => {
+    if (!scrollToLineId) return
+    scrollSpyPausedRef.current = true
+    visibleSceneLineIdRef.current = scrollToLineId
+  }, [scrollToLineId])
+
+  const handleSceneFocus = useCallback(
+    (lineId: string) => {
+      visibleSceneLineIdRef.current = lineId
+      onSceneFocus?.(lineId)
+    },
+    [onSceneFocus]
+  )
 
   const scrollLineIntoView = (lineId: string) => {
     const el = lineRefs.current.get(lineId)
-    const container = pagesContainerRef.current
+    const container = scrollContainerRef.current
     if (!el || !container) return false
 
     const containerRect = container.getBoundingClientRect()
@@ -359,7 +413,7 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
   }
 
   useEffect(() => {
-    const container = pagesContainerRef.current
+    const container = scrollContainerRef.current
     if (!container) return
 
     const onWheel = (e: WheelEvent) => {
@@ -375,34 +429,6 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
   }, [])
 
   useLayoutEffect(() => {
-    if (!useHeightPagination) {
-      const structureKey = linesStructureKey(lines)
-      if (structureKey === linesStructureRef.current) return
-      linesStructureRef.current = structureKey
-      setPages(paginateScreenplay(lines))
-      return
-    }
-
-    const dirty = dirtyMeasureLineIds.current
-    const heights = lines.map((line) => {
-      if (dirty.size > 0 && !dirty.has(line.id)) {
-        return lineHeightsRef.current.get(line.id) ?? 18
-      }
-      const el = measureRefs.current.get(line.id)
-      const height = el?.getBoundingClientRect().height ?? lineHeightsRef.current.get(line.id) ?? 18
-      lineHeightsRef.current.set(line.id, height)
-      return height
-    })
-    dirtyMeasureLineIds.current.clear()
-
-    const structureKey = linesStructureKey(lines)
-    if (structureKey !== linesStructureRef.current) {
-      linesStructureRef.current = structureKey
-    }
-
-    const next = paginateScreenplayByHeight(lines, heights, SCREENPLAY_PAGE_CONTENT_HEIGHT_PX)
-    setPages((prev) => (screenplayPagesEqual(prev, next) ? prev : next))
-
     const focusId = restoreFocusLineId.current
     if (focusId) {
       restoreFocusLineId.current = null
@@ -416,22 +442,23 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     if (editingEl && document.activeElement !== editingEl) {
       requestAnimationFrame(() => restoreFocus(editingId))
     }
-  }, [lines, useHeightPagination])
+  }, [lines])
 
   useLayoutEffect(() => {
     if (!scrollToLineId) {
       lastScrolledToLineId.current = null
       return
     }
-    // Only scroll once per target — don't steal focus on every keystroke.
     if (lastScrolledToLineId.current === scrollToLineId) return
 
     const scrolled = scrollLineIntoView(scrollToLineId)
     if (!scrolled) return
 
     lastScrolledToLineId.current = scrollToLineId
+    scrollSpyPausedRef.current = false
+    requestAnimationFrame(reportVisibleScene)
     onScrollToLineHandled?.()
-  }, [scrollToLineId, pages, lines, onScrollToLineHandled])
+  }, [scrollToLineId, lines, onScrollToLineHandled, reportVisibleScene])
 
   const handleBlur = useCallback(() => {
     flushEmit()
@@ -450,18 +477,26 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
 
   const updateLine = useCallback((id: string, patch: Partial<ScreenplayLine>) => {
     let nextFocusedElement: ScreenplayElement | null | undefined
+    let nextCharacterCue: string | null | undefined
     const isTextOnly = Object.keys(patch).length === 1 && patch.text !== undefined
+
+    if (patch.text !== undefined && patch.text.trim()) {
+      commitEphemeralLine(id)
+    }
 
     setLines((current) => {
       const next = current.map((line) => (line.id === id ? { ...line, ...patch } : line))
       emitLines(next, !isTextOnly)
-      if (isTextOnly) {
-        dirtyMeasureLineIds.current.add(id)
-      } else {
-        markAllLinesDirtyForMeasure(next)
-      }
-      if (id === focusedLineRef.current && patch.element !== undefined) {
-        nextFocusedElement = next.find((l) => l.id === id)?.element ?? null
+      if (id === focusedLineRef.current) {
+        const line = next.find((l) => l.id === id)
+        if (patch.element !== undefined) {
+          nextFocusedElement = line?.element ?? null
+        }
+        if (line?.element === 'character' && (patch.element !== undefined || patch.text !== undefined)) {
+          nextCharacterCue = lineTextFromEditor(id, line.text)
+        } else if (patch.element !== undefined && line?.element !== 'character') {
+          nextCharacterCue = null
+        }
       }
       return next
     })
@@ -469,34 +504,77 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     if (nextFocusedElement !== undefined) {
       emitFocusedElement(nextFocusedElement)
     }
-  }, [emitFocusedElement, emitLines, markAllLinesDirtyForMeasure])
+    if (nextCharacterCue !== undefined) {
+      emitFocusedCharacterCue(nextCharacterCue)
+    }
+  }, [commitEphemeralLine, emitFocusedCharacterCue, emitFocusedElement, emitLines, lineTextFromEditor])
 
-  const insertLineAfter = useCallback((index: number, element: ScreenplayElement, text = '') => {
+  const insertLineBefore = useCallback((index: number, element: ScreenplayElement, text = '') => {
+    const newLine = createScreenplayLine(element, text)
+    if (!text.trim()) markEphemeralLine(newLine.id)
     setLines((current) => {
       const next = [...current]
-      const newLine = createScreenplayLine(element, text)
+      next.splice(index, 0, newLine)
+      emitLines(next, true)
+      restoreFocusLineId.current = newLine.id
+      return next
+    })
+  }, [emitLines, markEphemeralLine])
+
+  const insertLineAfter = useCallback((index: number, element: ScreenplayElement, text = '') => {
+    const newLine = createScreenplayLine(element, text)
+    if (!text.trim()) markEphemeralLine(newLine.id)
+    setLines((current) => {
+      const next = [...current]
       next.splice(index + 1, 0, newLine)
       emitLines(next, true)
-      markAllLinesDirtyForMeasure(next)
       requestAnimationFrame(() => {
         lineRefs.current.get(newLine.id)?.focus()
         handleLineFocus(newLine.id)
       })
       return next
     })
-  }, [emitLines, handleLineFocus, markAllLinesDirtyForMeasure])
+  }, [emitLines, handleLineFocus, markEphemeralLine])
+
+  const appendLine = useCallback((element?: ScreenplayElement) => {
+    const lines = linesRef.current
+    const last = lines[lines.length - 1]
+    const nextElement = element ?? elementAfterLine(last?.element ?? null)
+    const newLine = createScreenplayLine(nextElement, '')
+    markEphemeralLine(newLine.id)
+    setLines((current) => {
+      const next = [...current]
+      next.push(newLine)
+      emitLines(next, true)
+      restoreFocusLineId.current = newLine.id
+      return next
+    })
+  }, [emitLines, markEphemeralLine])
+
+  const moveLine = useCallback((fromIndex: number, toIndex: number) => {
+    if (fromIndex === toIndex) return
+    setLines((current) => {
+      const next = [...current]
+      const [item] = next.splice(fromIndex, 1)
+      if (!item) return current
+      const insertAt = fromIndex < toIndex ? toIndex - 1 : toIndex
+      next.splice(insertAt, 0, item)
+      emitLines(next, true)
+      return next
+    })
+  }, [emitLines])
 
   const splitLineAt = useCallback((index: number, line: ScreenplayLine, cursor: number, text: string) => {
     const before = text.slice(0, cursor)
     const after = text.slice(cursor)
     const newLine = createScreenplayLine(line.element, after)
+    if (!after.trim()) markEphemeralLine(newLine.id)
 
     setLines((current) => {
       const next = [...current]
       next[index] = { ...line, text: before }
       next.splice(index + 1, 0, newLine)
       emitLines(next, true)
-      markAllLinesDirtyForMeasure(next)
       requestAnimationFrame(() => {
         const el = lineRefs.current.get(newLine.id)
         if (!el) return
@@ -506,7 +584,7 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
       })
       return next
     })
-  }, [emitLines, handleLineFocus, markAllLinesDirtyForMeasure])
+  }, [emitLines, handleLineFocus, markEphemeralLine])
 
   const joinWithPrevious = useCallback((index: number, line: ScreenplayLine, text: string) => {
     const prev = linesRef.current[index - 1]
@@ -519,7 +597,6 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
       next[index - 1] = { ...prev, text: mergedText }
       next.splice(index, 1)
       emitLines(next, true)
-      markAllLinesDirtyForMeasure(next)
       requestAnimationFrame(() => {
         const el = lineRefs.current.get(prev.id)
         if (!el) return
@@ -529,7 +606,7 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
       })
       return next
     })
-  }, [emitLines, handleLineFocus, markAllLinesDirtyForMeasure])
+  }, [emitLines, handleLineFocus])
 
   const joinWithNext = useCallback((index: number, line: ScreenplayLine, text: string) => {
     const nextLine = linesRef.current[index + 1]
@@ -542,7 +619,6 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
       next[index] = { ...line, text: mergedText }
       next.splice(index + 1, 1)
       emitLines(next, true)
-      markAllLinesDirtyForMeasure(next)
       requestAnimationFrame(() => {
         const el = lineRefs.current.get(line.id)
         if (!el) return
@@ -552,29 +628,66 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
       })
       return next
     })
-  }, [emitLines, handleLineFocus, markAllLinesDirtyForMeasure])
+  }, [emitLines, handleLineFocus])
 
-  const removeLine = useCallback((index: number) => {
-    setLines((current) => {
-      if (current.length <= 1) {
-        const fallback = parseScreenplayContent('').lines
-        emitLines(fallback, true)
-        markAllLinesDirtyForMeasure(fallback)
-        return fallback
+  const removeLineById = useCallback(
+    (lineId: string, options?: { restoreFocus?: boolean }) => {
+      const restoreFocus = options?.restoreFocus ?? true
+      setLines((current) => {
+        const index = current.findIndex((line) => line.id === lineId)
+        if (index === -1) return current
+        if (current.length <= 1) {
+          const fallback = parseScreenplayContent('').lines
+          ephemeralLineIds.current.clear()
+          emitLines(fallback, true)
+          return fallback
+        }
+        const prev = current[index - 1]
+        const next = current.filter((line) => line.id !== lineId)
+        ephemeralLineIds.current.delete(lineId)
+        emitLines(next, true)
+        if (restoreFocus && prev) {
+          requestAnimationFrame(() => {
+            lineRefs.current.get(prev.id)?.focus()
+            handleLineFocus(prev.id)
+          })
+        }
+        return next
+      })
+    },
+    [emitLines, handleLineFocus]
+  )
+
+  const removeLine = useCallback(
+    (index: number, options?: { restoreFocus?: boolean }) => {
+      const lineId = linesRef.current[index]?.id
+      if (!lineId) return
+      removeLineById(lineId, options)
+    },
+    [removeLineById]
+  )
+
+  const handleLineBlur = useCallback(
+    (lineId: string, e: FocusEvent<HTMLTextAreaElement>) => {
+      const related = e.relatedTarget
+      const editorRoot = scrollContainerRef.current?.closest('.screenplay-editor')
+      const focusStaysInEditor =
+        related instanceof Node && editorRoot?.contains(related) === true
+
+      const shouldDiscard =
+        ephemeralLineIds.current.has(lineId) && !lineTextFromEditor(lineId).trim()
+
+      if (shouldDiscard) {
+        ephemeralLineIds.current.delete(lineId)
+        removeLineById(lineId, { restoreFocus: false })
       }
-      const prev = current[index - 1]
-      const next = current.filter((_, i) => i !== index)
-      emitLines(next, true)
-      markAllLinesDirtyForMeasure(next)
-      if (prev) {
-        requestAnimationFrame(() => {
-          lineRefs.current.get(prev.id)?.focus()
-          handleLineFocus(prev.id)
-        })
+
+      if (!focusStaysInEditor) {
+        handleBlur()
       }
-      return next
-    })
-  }, [emitLines, handleLineFocus, markAllLinesDirtyForMeasure])
+    },
+    [handleBlur, lineTextFromEditor, removeLineById]
+  )
 
   const handleKeyDown = useCallback((index: number, line: ScreenplayLine, e: KeyboardEvent<HTMLTextAreaElement>) => {
     const lines = linesRef.current
@@ -590,6 +703,12 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     } else if (e.key === 'Tab') {
       e.preventDefault()
       updateLine(line.id, { element: cycleElement(line.element) })
+    } else if ((e.metaKey || e.ctrlKey) && e.altKey && !e.shiftKey) {
+      const element = elementForShortcutKey(e.key)
+      if (element) {
+        e.preventDefault()
+        updateLine(line.id, { element })
+      }
     } else if (e.key === 'Backspace') {
       const text = e.currentTarget.value
       const cursor = e.currentTarget.selectionStart ?? 0
@@ -627,6 +746,11 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
     if (!targetId) return
     restoreFocusLineId.current = targetId
     updateLine(targetId, { element })
+    emitFocusedElement(element)
+    emitFocusedLineId(targetId)
+    emitFocusedCharacterCue(
+      element === 'character' ? lineTextFromEditor(targetId, linesRef.current.find((l) => l.id === targetId)?.text ?? '') : null
+    )
   }
 
   const prepareToolbarAction = () => {
@@ -636,32 +760,81 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
 
   useImperativeHandle(ref, () => ({
     setElementOnFocused,
-    prepareToolbarAction
+    prepareToolbarAction,
+    getSelectionText: () => {
+      const lineId = focusedLineRef.current
+      if (!lineId) return null
+      const el = lineRefs.current.get(lineId)
+      if (!el) return null
+      const { selectionStart, selectionEnd, value } = el
+      if (selectionStart !== selectionEnd) {
+        const selected = value.slice(selectionStart, selectionEnd).trim()
+        return selected || null
+      }
+      return value.trim() || null
+    },
+    replaceSelection: (text: string) => {
+      const lineId = focusedLineRef.current
+      if (!lineId) return
+      const el = lineRefs.current.get(lineId)
+      if (!el) return
+      const { selectionStart, selectionEnd, value } = el
+      const nextText = value.slice(0, selectionStart) + text + value.slice(selectionEnd)
+      updateLine(lineId, { text: nextText })
+      queueMicrotask(() => {
+        const updated = lineRefs.current.get(lineId)
+        if (!updated) return
+        const cursor = selectionStart + text.length
+        updated.focus()
+        updated.setSelectionRange(cursor, cursor)
+      })
+    }
   }))
 
-  const isLargeScript = !useHeightPagination && lines.length > LARGE_SCREENPLAY_LINE_COUNT
+  const handleDragStart = (index: number) => (event: DragEvent<HTMLButtonElement>) => {
+    draggedIndexRef.current = index
+    setDraggedIndex(index)
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', String(index))
+  }
+
+  const handleDragEnd = () => {
+    draggedIndexRef.current = null
+    setDraggedIndex(null)
+    setDropTargetIndex(null)
+  }
+
+  const handleDragOver = (index: number) => (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    if (draggedIndexRef.current !== index) {
+      setDropTargetIndex(index)
+    }
+  }
+
+  const handleDrop = (index: number) => (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    const fromIndex = draggedIndexRef.current
+    if (fromIndex === null || fromIndex === index) {
+      handleDragEnd()
+      return
+    }
+    moveLine(fromIndex, index)
+    handleDragEnd()
+  }
+
+  const suggestedElementBefore = useCallback((index: number): ScreenplayElement => {
+    return elementAfterLine(linesRef.current[index - 1]?.element ?? null)
+  }, [])
+
+  const handleDocumentBodyClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return
+    appendLine()
+  }
 
   return (
-    <div
-      className={`screenplay-editor${useHeightPagination ? '' : ' screenplay-editor--fast-pagination'}${pagesOnly ? ' screenplay-editor--pages-only' : ''}`}
-    >
-      {useHeightPagination && (
-      <div className="screenplay-measure-layer" aria-hidden>
-        <div className="screenplay-page-body">
-          {lines.map((line) => (
-            <MeasureLine key={line.id} line={line} measureRef={registerMeasureRef} />
-          ))}
-        </div>
-      </div>
-      )}
-
-      {!pagesOnly && isLargeScript && (
-        <div className="screenplay-large-script-hint" role="status">
-          Large script — using fast pagination. Scroll to read; height layout is simplified.
-        </div>
-      )}
-
-      {!pagesOnly && (
+    <div className="screenplay-editor">
+      {showToolbar && (
         <ScreenplayToolbar
           activeElement={focusedElement}
           onPrepareAction={prepareToolbarAction}
@@ -669,37 +842,76 @@ export default forwardRef<ScreenplayEditorHandle, ScreenplayEditorProps>(functio
         />
       )}
 
-      <div className="screenplay-pages" ref={pagesContainerRef}>
-        {pages.map((page) => (
-          <section key={page.pageNumber} className="screenplay-page">
-            <div className="screenplay-page-body">
-              {page.lines.map((pageLine) => {
-                const globalIndex = lineIndexById.get(pageLine.id)
-                if (globalIndex === undefined) return null
-                const line = lines[globalIndex]!
-                return (
+      <div className="screenplay-document" ref={scrollContainerRef}>
+        <div className="screenplay-document-body" onClick={handleDocumentBodyClick}>
+          <div className="screenplay-blocks">
+            {lines.map((line, index) => (
+              <div
+                key={line.id}
+                className={`screenplay-block-row${
+                  draggedIndex === index ? ' screenplay-block-row--dragging' : ''
+                }${dropTargetIndex === index ? ' screenplay-block-row--drop-before' : ''}${
+                  hoveredIndex === index ? ' screenplay-block-row--hovered' : ''
+                }`}
+                onMouseEnter={() => setHoveredIndex(index)}
+                onMouseLeave={() => setHoveredIndex((current) => (current === index ? null : current))}
+                onDragOver={handleDragOver(index)}
+                onDrop={handleDrop(index)}
+                onDragLeave={() => {
+                  if (dropTargetIndex === index) setDropTargetIndex(null)
+                }}
+              >
+                <ScreenplayBlockGutter
+                  suggestedElement={suggestedElementBefore(index)}
+                  onInsert={(element) => insertLineBefore(index, element)}
+                  onDragStart={handleDragStart(index)}
+                  onDragEnd={handleDragEnd}
+                />
+                <div className="screenplay-block-content">
                   <LineField
-                    key={line.id}
                     line={line}
-                    globalIndex={globalIndex}
+                    globalIndex={index}
                     sceneNumber={sceneNumbers.get(line.id)}
                     lineRefs={lineRefs}
                     onUpdate={updateLine}
                     onKeyDown={handleKeyDown}
-                    onBlur={handleBlur}
+                    onBlur={(e) => handleLineBlur(line.id, e)}
                     onFocus={handleLineFocus}
-                    onSceneFocus={onSceneFocus}
+                    onSceneFocus={handleSceneFocus}
                     onUndo={handleUndo}
                     onRedo={handleRedo}
                     canUndo={canUndo}
                     canRedo={canRedo}
                   />
-                )
-              })}
-            </div>
-            <footer className="screenplay-page-number">{page.pageNumber}.</footer>
-          </section>
-        ))}
+                </div>
+              </div>
+            ))}
+            <button
+              type="button"
+              className={`screenplay-block-append${
+                dropTargetIndex === lines.length ? ' screenplay-block-append--drop-target' : ''
+              }`}
+              aria-label="Add line"
+              onClick={() => appendLine()}
+              onDragOver={(event) => {
+                event.preventDefault()
+                event.dataTransfer.dropEffect = 'move'
+                setDropTargetIndex(lines.length)
+              }}
+              onDrop={(event) => {
+                event.preventDefault()
+                const fromIndex = draggedIndexRef.current
+                if (fromIndex !== null) {
+                  moveLine(fromIndex, lines.length)
+                }
+                handleDragEnd()
+              }}
+              onDragLeave={() => {
+                if (dropTargetIndex === lines.length) setDropTargetIndex(null)
+              }}
+            />
+          </div>
+        </div>
       </div>
     </div>
   )

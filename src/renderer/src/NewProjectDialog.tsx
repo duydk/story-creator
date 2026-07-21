@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type { ProjectFormat } from '@shared/types'
-import { PROJECT_FORMAT_OPTIONS, inferFormatFromTitle } from '@shared/project-formats'
+import { PROJECT_FORMAT_OPTIONS } from '@shared/project-formats'
 
 interface NewProjectDialogProps {
   open: boolean
@@ -36,14 +36,6 @@ export default function NewProjectDialog({
     setFormat(next)
     const option = PROJECT_FORMAT_OPTIONS.find((o) => o.format === next)
     if (option) setTitle(option.defaultTitle)
-  }
-
-  const handleTitleChange = (nextTitle: string) => {
-    setTitle(nextTitle)
-    const inferred = inferFormatFromTitle(nextTitle)
-    if (inferred && allowedFormats.includes(inferred)) {
-      setFormat(inferred)
-    }
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -108,7 +100,7 @@ export default function NewProjectDialog({
             id="project-title"
             className="mb-5 w-full rounded-lg border border-border bg-bg px-3 py-2.5 text-sm text-text focus:border-accent focus:outline-none"
             value={title}
-            onChange={(e) => handleTitleChange(e.target.value)}
+            onChange={(e) => setTitle(e.target.value)}
             autoFocus
           />
 

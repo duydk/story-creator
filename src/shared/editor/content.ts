@@ -29,3 +29,18 @@ export function normalizeEditorHtml(html: string): string {
 export function isHtmlContent(content: string): boolean {
   return HTML_TAG.test(content)
 }
+
+/** Strip HTML tags to plain text for prompts and previews. */
+export function htmlToPlainText(html: string): string {
+  if (!html) return ''
+  if (!HTML_TAG.test(html)) return html.trim()
+  return html
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}

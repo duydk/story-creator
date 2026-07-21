@@ -1,18 +1,24 @@
 import type { BrowserWindow } from 'electron'
 import { dialog } from 'electron'
 import { join } from 'path'
-import { existsSync, readFileSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import type Database from 'better-sqlite3'
 import {
   createProject,
   loadSnapshot,
   openDatabase,
+  removeProjectDatabase,
   seedTutorial,
   upsertBlock,
+  upsertBond,
+  upsertCharacter,
+  deleteBond as deleteBondFromDb,
+  deleteCharacter as deleteCharacterFromDb,
   addDismissal,
   updateProjectFormat
 } from './db/project-db'
-import type { NarrativeBlock, ProjectFormat, ProjectSnapshot, RecentProjectEntry, SampleProjectId } from '../shared/types'
+import type { Character, DirectionalBondArc, NarrativeBlock, ProjectFormat, ProjectSnapshot, RecentProjectEntry, SampleProjectId } from '../shared/types'
+import { normalizeCharacter } from '../shared/screenplay/character-name'
 import {
   isScreenplayContent,
   migratePlainToScreenplay,
@@ -77,6 +83,8 @@ export class ProjectService {
 
     const dir = filePath.endsWith('.storycreator') ? filePath : `${filePath}.storycreator`
     this.close()
+    mkdirSync(dir, { recursive: true })
+    removeProjectDatabase(dir)
     this.db = openDatabase(dir)
     this.projectDir = dir
     createProject(this.db, title, format)
@@ -113,6 +121,30 @@ export class ProjectService {
   dismissNote(blockId: string, noteKey: string): ProjectSnapshot | null {
     if (!this.db) return null
     addDismissal(this.db, blockId, noteKey)
+    return loadSnapshot(this.db)
+  }
+
+  saveCharacter(character: Character): ProjectSnapshot | null {
+    if (!this.db) return null
+    upsertCharacter(this.db, normalizeCharacter(character))
+    return loadSnapshot(this.db)
+  }
+
+  deleteCharacter(id: string): ProjectSnapshot | null {
+    if (!this.db) return null
+    deleteCharacterFromDb(this.db, id)
+    return loadSnapshot(this.db)
+  }
+
+  saveBond(bond: DirectionalBondArc): ProjectSnapshot | null {
+    if (!this.db) return null
+    upsertBond(this.db, bond)
+    return loadSnapshot(this.db)
+  }
+
+  deleteBond(id: string): ProjectSnapshot | null {
+    if (!this.db) return null
+    deleteBondFromDb(this.db, id)
     return loadSnapshot(this.db)
   }
 

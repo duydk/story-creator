@@ -5,6 +5,8 @@
     "output": "dist"
   },
   "files": ["out/**/*"],
+  "asar": true,
+  "asarUnpack": ["**/node_modules/node-llama-cpp/**"],
   "mac": {
     "category": "public.app-category.productivity",
     "target": ["dmg", "mas"],

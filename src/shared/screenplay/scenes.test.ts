@@ -5,6 +5,7 @@ import {
   charactersByScreenplayScene,
   charactersInScreenplayScene,
   findMentionedCharacterNames,
+  findCharacterByCue,
   insertScreenplayScene,
   mergeScreenplayContents,
   normalizeCharacterCueName,
@@ -102,18 +103,38 @@ describe('screenplay scenes', () => {
     expect(normalizeCharacterCueName('ALICE (V.O.)')).toBe('ALICE')
   })
 
+  it('finds bible characters from screenplay cues', () => {
+    const cast = [
+      { name: 'Michael', realName: { first: 'Michael', last: '' }, background: {} },
+      {
+        name: 'Don Corleone',
+        realName: { first: 'Vito', last: 'Corleone' },
+        background: { aliases: ['DON CORLEONE', 'VITO'], preferredAlias: 'DON CORLEONE' }
+      },
+      { name: 'Tom Hagen', realName: { first: 'Tom', last: 'Hagen' }, background: {} }
+    ]
+    expect(findCharacterByCue('MICHAEL', cast)?.name).toBe('Michael')
+    expect(findCharacterByCue('VITO', cast)?.name).toBe('Don Corleone')
+    expect(findCharacterByCue('VITO CORLEONE', cast)?.name).toBe('Don Corleone')
+    expect(findCharacterByCue('DON CORLEONE', cast)?.name).toBe('Don Corleone')
+    expect(findCharacterByCue("SONNY (CONT'D)", cast)).toBeNull()
+  })
+
   it('lists speaking characters per scene from character cues', () => {
     const content = legacyTutorialScreenplay()
     const scenes = screenplayScenes(content)
     const byScene = charactersByScreenplayScene(content)
-    const cast = ['Alice', 'Bob', 'Carol']
 
     expect(charactersInScreenplayScene(content, scenes[0]!.lineId)).toEqual(['Alice', 'Bob'])
     expect(charactersInScreenplayScene(content, scenes[1]!.lineId)).toEqual(['Alice'])
     expect(charactersInScreenplayScene(content, scenes[2]!.lineId)).toEqual(['Alice', 'Bob'])
     expect(byScene.get(scenes[0]!.lineId)).toEqual(['Alice', 'Bob'])
 
-    expect(charactersInScreenplayScene(content, scenes[1]!.lineId, cast)).toEqual([
+    expect(charactersInScreenplayScene(content, scenes[1]!.lineId, [
+      { name: 'Alice', realName: { first: 'Alice', last: '' }, background: {} },
+      { name: 'Bob', realName: { first: 'Bob', last: '' }, background: {} },
+      { name: 'Carol', realName: { first: 'Carol', last: '' }, background: {} }
+    ])).toEqual([
       'Alice',
       'Bob',
       'Carol'

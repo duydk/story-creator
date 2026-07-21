@@ -2,11 +2,16 @@ import { app, BrowserWindow, ipcMain } from 'electron'
 import { join } from 'path'
 import { ProjectService } from './project-service'
 import { LicenseService } from './license-service'
+import { AiService } from './ai/ai-service'
+import { AiConfigStore } from './ai/ai-config-store'
 import { generateContextNotes } from '../shared/context/context-engine'
-import type { NarrativeBlock, ProjectFormat, SampleProjectId } from '../shared/types'
+import type { AiRewriteRequest } from '../shared/ai/types'
+import type { NarrativeBlock, ProjectFormat, SampleProjectId, Character, DirectionalBondArc } from '../shared/types'
+import { characterHasIdentity, normalizeCharacter } from '../shared/screenplay/character-name'
 
 const projectService = new ProjectService()
 let licenseService: LicenseService
+let aiService: AiService
 
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
@@ -30,6 +35,13 @@ function createWindow(): BrowserWindow {
 
   win.once('ready-to-show', () => {
     win.show()
+  })
+
+  // Dropping files onto the window can navigate to file:// URLs — block that only.
+  win.webContents.on('will-navigate', (event, url) => {
+    if (url.startsWith('file://')) {
+      event.preventDefault()
+    }
   })
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -91,12 +103,8 @@ function registerIpc(mainWindow: BrowserWindow): void {
     projectService.closeProject()
   })
 
-  ipcMain.handle('project:setFormat', (_e, format: ProjectFormat) => {
-    if (!licenseService.gate.canUseFormat(format)) {
-      return { error: 'DEMO_FORMAT_LOCKED' as const }
-    }
-    const snapshot = projectService.setProjectFormat(format)
-    return snapshot ? { snapshot } : null
+  ipcMain.handle('project:setFormat', () => {
+    return { error: 'FORMAT_LOCKED' as const }
   })
 
   ipcMain.handle('project:get', () => projectService.getSnapshot())
@@ -107,6 +115,47 @@ function registerIpc(mainWindow: BrowserWindow): void {
 
   ipcMain.handle('project:dismissNote', (_e, blockId: string, noteKey: string) => {
     return projectService.dismissNote(blockId, noteKey)
+  })
+
+  ipcMain.handle('project:saveCharacter', (_e, character: Character) => {
+    const snapshot = projectService.getSnapshot()
+    if (!snapshot) return null
+    const normalized = normalizeCharacter(character)
+    if (!characterHasIdentity(normalized)) return { error: 'INVALID_NAME' as const }
+    const exists = snapshot.characters.some((c) => c.id === character.id)
+    if (!exists && !licenseService.gate.canAddCharacter(snapshot.characters.length)) {
+      return { error: 'DEMO_LIMIT_CHARACTERS' as const }
+    }
+    const motiveCount = character.background.motives?.length ?? 0
+    if (motiveCount > licenseService.gate.limits.maxMotivesPerCharacter) {
+      return { error: 'DEMO_LIMIT_MOTIVES' as const }
+    }
+    const saved = projectService.saveCharacter(normalized)
+    return saved ? { snapshot: saved } : null
+  })
+
+  ipcMain.handle('project:deleteCharacter', (_e, id: string) => {
+    const saved = projectService.deleteCharacter(id)
+    return saved ? { snapshot: saved } : null
+  })
+
+  ipcMain.handle('project:saveBond', (_e, bond: DirectionalBondArc) => {
+    const snapshot = projectService.getSnapshot()
+    if (!snapshot) return null
+    if (!bond.fromId || !bond.toId || bond.fromId === bond.toId) {
+      return { error: 'INVALID_BOND' as const }
+    }
+    const exists = snapshot.bonds.some((b) => b.id === bond.id)
+    if (!exists && !licenseService.gate.canAddBond(snapshot.bonds.length)) {
+      return { error: 'DEMO_LIMIT_BONDS' as const }
+    }
+    const saved = projectService.saveBond(bond)
+    return saved ? { snapshot: saved } : null
+  })
+
+  ipcMain.handle('project:deleteBond', (_e, id: string) => {
+    const saved = projectService.deleteBond(id)
+    return saved ? { snapshot: saved } : null
   })
 
   ipcMain.handle('project:export', async () => {
@@ -144,10 +193,92 @@ function registerIpc(mainWindow: BrowserWindow): void {
       isFlashback: false
     })
   })
+
+  ipcMain.handle('ai:getConfig', () => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.getConfig()
+  })
+
+  ipcMain.handle('ai:getStatus', () => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.getStatus()
+  })
+
+  ipcMain.handle('ai:addModel', (_e, path: string, name?: string) => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.addModel(path, name)
+  })
+
+  ipcMain.handle('ai:addModelsFromDrop', (_e, paths: string[]) => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.addModelsFromDrop(paths)
+  })
+
+  ipcMain.handle('ai:removeModel', async (_e, id: string) => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.removeModel(id)
+  })
+
+  ipcMain.handle('ai:setActiveModel', async (_e, id: string) => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.setActiveModel(id)
+  })
+
+  ipcMain.handle('ai:pickModelFolder', async () => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    const path = await aiService.pickModelFolder(mainWindow)
+    return path ? { path } : null
+  })
+
+  ipcMain.handle('ai:pickModelFile', async () => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    const path = await aiService.pickModelFile(mainWindow)
+    return path ? { path } : null
+  })
+
+  ipcMain.handle('ai:unload', async () => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    await aiService.unload()
+    return aiService.getStatus()
+  })
+
+  ipcMain.handle('ai:cancel', () => {
+    if (!licenseService.gate.canUseAi()) return
+    aiService.cancel()
+  })
+
+  ipcMain.handle('ai:rewrite', async (event, request: AiRewriteRequest) => {
+    if (!licenseService.gate.canUseAi()) {
+      return { error: 'DEMO_AI_LOCKED' as const }
+    }
+    return aiService.rewrite(request, (chunk) => {
+      event.sender.send('ai:token', { requestId: request.requestId, chunk })
+    })
+  })
 }
 
 app.whenReady().then(() => {
   licenseService = new LicenseService()
+  const configDir = join(app.getPath('userData'), 'config')
+  aiService = new AiService(new AiConfigStore(join(configDir, 'ai-models.json')))
   const mainWindow = createWindow()
   registerIpc(mainWindow)
 
@@ -158,5 +289,6 @@ app.whenReady().then(() => {
 
 app.on('window-all-closed', () => {
   projectService.close()
+  aiService?.unload().catch(() => {})
   if (process.platform !== 'darwin') app.quit()
 })

@@ -20,7 +20,7 @@ describe('paginateScreenplay', () => {
       createScreenplayLine('action', 'B'),
       createScreenplayLine('action', 'C')
     ]
-    const pages = paginateScreenplayByHeight(lines, [200, 100, 100], 250)
+    const pages = paginateScreenplayByHeight(lines, [200, 100, 100], [200, 100, 100], 250)
     expect(pages).toHaveLength(2)
     expect(pages[0]!.lines.map((l) => l.text)).toEqual(['A'])
     expect(pages[1]!.lines.map((l) => l.text)).toEqual(['B', 'C'])
@@ -37,7 +37,12 @@ describe('paginateScreenplay', () => {
       createScreenplayLine('scene_heading', 'INT. B - NIGHT'),
       createScreenplayLine('action', 'Also short')
     ]
-    const pages = paginateScreenplayByHeight(lines, [50, 50, 50, 50], 10_000)
+    const pages = paginateScreenplayByHeight(
+      lines,
+      [50, 50, 50, 50],
+      [50, 50, 50, 50],
+      10_000
+    )
     expect(pages).toHaveLength(2)
     expect(pages[0]!.lines.map((l) => l.text)).toEqual(['INT. A - DAY', 'Short'])
     expect(pages[1]!.lines[0]?.text).toBe('INT. B - NIGHT')
@@ -49,12 +54,29 @@ describe('paginateScreenplay', () => {
       createScreenplayLine('scene_heading', 'INT. A - DAY'),
       createScreenplayLine('action', 'Open')
     ]
-    const pages = paginateScreenplayByHeight(lines, [40, 40, 40], 10_000)
+    const pages = paginateScreenplayByHeight(lines, [40, 40, 40], [40, 40, 40], 10_000)
     expect(pages).toHaveLength(1)
     expect(pages[0]!.lines.map((l) => l.element)).toEqual([
       'fade_in',
       'scene_heading',
       'action'
     ])
+  })
+
+  it('uses block height when a line starts a page after overflow', () => {
+    const lines = [
+      createScreenplayLine('action', 'A'),
+      createScreenplayLine('action', 'B'),
+      createScreenplayLine('action', 'C')
+    ]
+    const pages = paginateScreenplayByHeight(
+      lines,
+      [60, 50, 50],
+      [60, 30, 50],
+      112
+    )
+    expect(pages).toHaveLength(2)
+    expect(pages[0]!.lines.map((l) => l.text)).toEqual(['A'])
+    expect(pages[1]!.lines.map((l) => l.text)).toEqual(['B', 'C'])
   })
 })

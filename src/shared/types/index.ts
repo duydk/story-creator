@@ -44,6 +44,39 @@ export type BookScriptAttribute =
 export type GameDispositionAttribute = 'ally' | 'enemy' | 'neutral'
 export type RelationAttribute = BookScriptAttribute | GameDispositionAttribute
 
+export type BondRelationCategory = 'biological' | 'legal' | 'social'
+
+export type BondRelationRole =
+  | 'parent'
+  | 'child'
+  | 'sibling'
+  | 'half_sibling'
+  | 'twin'
+  | 'cousin'
+  | 'grandparent'
+  | 'grandchild'
+  | 'aunt_uncle'
+  | 'niece_nephew'
+  | 'spouse'
+  | 'ex_spouse'
+  | 'engaged'
+  | 'parent_in_law'
+  | 'child_in_law'
+  | 'sibling_in_law'
+  | 'guardian'
+  | 'ward'
+  | 'friend'
+  | 'best_friend'
+  | 'lover'
+  | 'ex_lover'
+  | 'enemy'
+  | 'rival'
+  | 'mentor'
+  | 'mentee'
+  | 'colleague'
+  | 'acquaintance'
+  | 'neighbor'
+
 export type BackgroundTag =
   | 'orphan'
   | 'no_parental_love'
@@ -73,8 +106,30 @@ export interface CharacterLifecycle {
   deathEventId?: string
 }
 
+export interface CharacterRealName {
+  first: string
+  last: string
+}
+
+export type CharacterGender = 'female' | 'male' | 'nonbinary' | 'other'
+
+export const CHARACTER_GENDER_LABELS: Record<CharacterGender, string> = {
+  female: 'Female',
+  male: 'Male',
+  nonbinary: 'Non-binary',
+  other: 'Other'
+}
+
+export const CHARACTER_GENDERS: CharacterGender[] = ['female', 'male', 'nonbinary', 'other']
+
 export interface CharacterBackground {
   tags: BackgroundTag[]
+  /** Alternate names (screenplay cues, nicknames, etc.). */
+  aliases?: string[]
+  /** Selected alias for the commonly used name. null = use real name. */
+  preferredAlias?: string | null
+  /** Persisted in DB JSON with background (canonical field is Character.realName). */
+  realName?: CharacterRealName
   narrative?: string
   formativeEventIds?: string[]
   motives?: MotiveNote[]
@@ -83,7 +138,10 @@ export interface CharacterBackground {
 export interface Character {
   id: string
   type: 'character'
+  /** Commonly used name (selected alias, or real name if none selected). */
   name: string
+  realName: CharacterRealName
+  gender?: CharacterGender
   description?: string
   lifecycle: CharacterLifecycle
   background: CharacterBackground
@@ -118,9 +176,18 @@ export interface StoryEvent {
 export interface AttributeTransition {
   id: string
   effectiveAfterStoryTime?: StoryTime
+  /** @deprecated Prefer linkedBlockIds */
   effectiveAfterBlockId?: string
   add?: RelationAttribute[]
   remove?: RelationAttribute[]
+  /** Legal/social roles gained after this point (biological roles cannot be added here). */
+  addRoles?: BondRelationRole[]
+  /** Legal/social roles lost after this point (biological roles cannot be removed). */
+  removeRoles?: BondRelationRole[]
+  /** Book scenes / narrative blocks that anchor this turning point (after the latest). */
+  linkedBlockIds?: string[]
+  /** Screenplay scene heading line ids — for script format. */
+  linkedSceneLineIds?: string[]
   triggerEventId?: string
   authorNote?: string
 }
@@ -129,6 +196,8 @@ export interface DirectionalBondArc {
   id: string
   fromId: string
   toId: string
+  /** Structural tie (parent, spouse, friend, …) — directional from → to. */
+  relationRoles?: BondRelationRole[]
   initialAttributes: RelationAttribute[]
   transitions: AttributeTransition[]
   noteTemplate?: string
